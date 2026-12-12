@@ -111,7 +111,7 @@ jobs:
           DB_PATH: data/weather.sqlite3
           OBS_INTERVAL_MINUTES: '15'
         run: |
-          if ! python -m scripts.collect_and_build > "$RUNNER_TEMP/collector-build.log" 2>&1; then
+          if ! python -m scripts.collect_and_build --monthly-history > "$RUNNER_TEMP/collector-build.log" 2>&1; then
             echo 'Weather collection or export failed. Private diagnostics were not published.'
             exit 1
           fi
@@ -122,6 +122,11 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- data/weather.sqlite3
+          shopt -s nullglob
+          for archive in data/monthly/[0-9][0-9][0-9][0-9]-[01][0-9].sqlite3; do
+            test -f "$archive" && test ! -L "$archive" || exit 1
+            git add -f -- "$archive"
+          done
           if ! git diff --cached --quiet; then
             git commit -m 'data: collect weather observations and forecast snapshots [skip ci]' > "$RUNNER_TEMP/history-commit.log" 2>&1
             git push origin HEAD:main > "$RUNNER_TEMP/history-push.log" 2>&1
