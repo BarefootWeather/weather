@@ -44,7 +44,8 @@ function healthCard(item) {
   return box;
 }
 async function json(path) {
-  const response = await fetch(`${path}?t=${Date.now()}`, { cache: 'no-store' });
+  const signal = typeof AbortSignal !== 'undefined' ? AbortSignal.timeout?.(15000) : undefined;
+  const response = await fetch(`${path}?t=${Date.now()}`, { cache: 'no-store', signal });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return await response.json();
 }
@@ -57,6 +58,7 @@ async function loadStatus() {
   } catch (error) {
     if (request !== statusRequest) return;
     statusError = true;
+    byId('retry').hidden = false;
     byId('status-label').textContent = 'Couldn’t check for updates';
     if (areaView) return renderOutlook();
     if (!currentStatus) {
@@ -71,6 +73,7 @@ async function loadStatus() {
   }
   if (request !== statusRequest) return;
   statusError = false;
+  byId('retry').hidden = true;
   if (areaView) {
     currentStatus = s?.scope === 'area' ? s : null;
     byId('last-seen').textContent = currentStatus ? 'Updated ' + when(s.published_at) + ' MT' : '';
@@ -92,6 +95,8 @@ async function loadStatus() {
   byId('status-label').textContent = s.mode === 'demo' ? 'DEMO READINGS' : failed ? 'Check station updates' :
     o.observed_at ? (isFresh(o.observed_at, Date.now()/1000) ? 'Station updated recently' : 'No recent station reading') : 'Waiting for our first reading';
   byId('demo-banner').hidden = s.mode !== 'demo';
+  byId('demo-banner').textContent = s.mode === 'demo' ? 'DEMO READINGS · These are sample conditions and results.' : '';
+  renderConditions(s.conditions || {});
   const health = byId('source-health');
   health.replaceChildren();
   if (!s.sources.length) health.append(elt('p', 'We’re waiting for the first station and forecast updates.', 'subtle'));
@@ -104,15 +109,35 @@ async function loadStatus() {
   if (currentData) renderLeaderboard();
   drawChart();
 }
+function renderConditions(data) {
+  const list = byId('conditions');
+  list.replaceChildren();
+  const add = (label, reading) => {
+    const pair = elt('div');
+    pair.append(elt('dt', label), elt('dd', reading));
+    list.append(pair);
+  };
+  if (Number.isFinite(data.feels_like_f)) add('Feels like', rounded(data.feels_like_f) + '°F');
+  if (Number.isFinite(data.dew_point_f)) add('Dew point', rounded(data.dew_point_f) + '°F');
+  if (Number.isFinite(data.wind_direction_deg)) {
+    const compass = 'N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW'.split(' ');
+    add('Wind from', compass[Math.round(data.wind_direction_deg / 22.5) % 16] + ' · ' + Math.round(data.wind_direction_deg) + '°');
+  }
+  if (Number.isFinite(data.pressure_hpa)) add('Relative pressure', rounded(data.pressure_hpa) + ' hPa');
+  if (Number.isFinite(data.change_3h_hpa)) add('Pressure · 3 hr', (data.change_3h_hpa > 0 ? '+' : '') + value(data.change_3h_hpa) + ' hPa');
+  if (Number.isFinite(data.uv_index)) add('UV index', rounded(data.uv_index));
+  if (Number.isFinite(data.solar_wm2)) add('Solar', rounded(data.solar_wm2) + ' W/m²');
+}
+
 function renderLocalPredictions() {
   const experiment = currentStatus?.local_predictions;
   const metric = byId('local-metric').value || 'temperature_f';
   const mode = byId('local-evaluation').value || 'recorded';
   const horizon = byId('local-horizon').value || '0-1';
-  const unit = {temperature_f: '°F', humidity_pct: '%', wind_mph: 'mph'}[metric];
+  const unit = {temperature_f: '°F', dew_point_f: '°F', humidity_pct: '%', wind_mph: 'mph'}[metric];
   const errorUnit = metric === 'humidity_pct' ? 'percentage points' : unit;
   const adaptive = Boolean(experiment?.adaptive_enabled);
-  const methodLabels = {local: 'Fixed blend', nws: 'NWS', persistence: 'Latest reading'};
+  const methodLabels = {local: 'Bias-corrected NWS', nws: 'NWS', persistence: 'Latest reading'};
   byId('local-forecast-label').textContent = adaptive ? 'ADAPTIVE FORECAST' : 'LOCAL BLEND';
   byId('local-unit').textContent = `(${unit})`;
   byId('local-mae-unit').textContent = `(${errorUnit})`;
@@ -138,6 +163,7 @@ function renderLocalPredictions() {
   const choice = fresh ? experiment?.selection?.[metric]?.[horizon] : null;
   byId('local-selection-note').textContent = !adaptive ? '' : !choice
     ? 'The next method choice will appear with a fresh prediction for this range.'
+    : choice.basis === 'no_anchor' ? 'Using NWS because a reference forecast for the station time is missing.'
     : choice.basis === 'fallback'
       ? `Next predictions in this range use NWS while learning: ${choice.matched_hours} matched hours spanning ${value(choice.span_days, 1)} days are available.`
       : `Next predictions in this range use ${choice.label}, with the lowest recent average miss (${value(choice.mae, 2)} ${errorUnit}) on ${choice.matched_hours} training hours. ${choice.saved_hours} hours use saved forecasts; ${choice.matched_hours - choice.saved_hours} use archived candidate replay. This is training evidence, not the adaptive forecast’s future accuracy.`;
@@ -145,7 +171,9 @@ function renderLocalPredictions() {
     const row = elt('tr'), cell = elt('td', 'No current experimental predictions.');
     cell.setAttribute('colspan', '4'); row.append(cell); outlook.append(row);
   }
-  byId('local-evaluation-note').textContent = mode === 'replay'
+  byId('local-evaluation-note').textContent = mode === 'legacy'
+    ? 'ORIGINAL SAVED FORECASTS · The first version blended the raw station reading with future NWS values. These scores are kept separate.'
+    : mode === 'replay'
     ? 'HISTORICAL REPLAY — candidate forecasts reconstructed later from archived inputs available at each simulated prediction time. These are not forecasts saved at the time. Adaptive choices are never applied retrospectively to this replay.'
     : 'SAVED IN ADVANCE — the adaptive forecast, its method choice, and all benchmarks are frozen before their target hour. Only predictions saved by this adaptive version count here.';
   const score = experiment?.accuracy?.[mode]?.[metric]?.[horizon];
@@ -176,11 +204,12 @@ function renderSnapshot() {
     byId('snapshot-time').textContent = currentStatus ? 'We’re waiting for a station reading for this measurement.' : 'Loading the latest comparison…';
     return;
   }
-  const unit = {temperature_f: '°F', humidity_pct: '%', wind_mph: 'mph', rain_in: 'in'}[metric];
+  const unit = {temperature_f: '°F', dew_point_f: '°F', humidity_pct: '%', wind_mph: 'mph', rain_in: 'in'}[metric];
   const digits = metric === 'rain_in' ? 3 : metric === 'humidity_pct' ? 0 : 1;
   const offset = snapshot.forecast_at == null ? null : Math.round(Math.abs(snapshot.forecast_at - snapshot.observed_at) / 60);
   const timing = offset ? ` (${offset} ${offset === 1 ? 'minute' : 'minutes'} ${snapshot.forecast_at > snapshot.observed_at ? 'after' : 'before'} the reading)` : '';
   byId('snapshot-time').textContent = `${metric === 'rain_in' ? 'Station hour ending' : 'Station reading'} ${when(snapshot.observed_at)}${snapshot.forecast_at == null ? ' · No forecast hour is close enough to match.' : ` · Forecast for ${when(snapshot.forecast_at)}${timing}`}`;
+  if (snapshot.cold) byId('snapshot-time').textContent += ' Below 34°F during this hour. Snow or ice may affect the gauge, so this hour is excluded from rankings.';
   const station = elt('div', null, 'snapshot-item');
   station.append(elt('span', 'Our station', 'subtle'), elt('strong', `${value(snapshot.station, digits)} ${unit}`));
   grid.append(station);
@@ -210,6 +239,8 @@ function sourceState(provider) {
   if (health.last_error) return 'Update failed';
   const result = sourceResult(provider);
   if (result?.rank != null) return 'Ready to compare';
+  if (currentData?.metric === 'rain_in' && result?.sample_count > 0 && !currentData.wet_hours)
+    return 'Waiting for a wet hour';
   if (result && result.available_hours >= currentData.min_samples) return 'Separate comparison';
   return health.last_success_at != null ? 'Saving forecasts' : 'Waiting for first update';
 }
@@ -241,11 +272,13 @@ async function loadComparison() {
   byId('match-count').textContent = 'Loading the comparisons…';
   byId('mae-unit').textContent = '';
   byId('leaderboard').replaceChildren();
+  byId('leaderboard-detail').replaceChildren();
   byId('leaderboard-note').textContent = '';
   const rainfall = byId('metric').value === 'rain_in';
-  byId('measurement-note').hidden = !rainfall;
+  byId('measurement-note').hidden = !rainfall && byId('metric').value !== 'dew_point_f';
   byId('measurement-note').textContent = rainfall
-    ? rainfallMethodMessage : '';
+    ? rainfallMethodMessage : byId('metric').value === 'dew_point_f'
+      ? 'We estimate dew point from temperature and relative humidity for each forecast and for the station. Both sensors must be within 12 minutes of the target.' : '';
   byId('station-legend').textContent = rainfall ? 'Our station (hourly estimate)' : 'Our station';
   byId('chart').setAttribute('aria-label', rainfall ? 'Estimated hourly station rainfall compared with the saved forecast, in inches' : 'Our station readings compared with the saved forecast');
   updateSources();
@@ -270,18 +303,15 @@ async function loadComparison() {
   if (request !== comparisonRequest) return;
   currentData = data;
   comparisonLoading = false;
-  if (data.metric === 'rain_in' && Number.isInteger(data.observation_hours)) {
-    byId('measurement-note').textContent = `${rainfallMethodMessage} ${data.observation_hours} station ${data.observation_hours === 1 ? 'hour has' : 'hours have'} usable rain totals in this period.`;
-  }
   byId('match-count').textContent = data.is_comparable ? `${data.matched_hours} hours compared` : 'Waiting for more matching hours';
-  byId('mae-unit').textContent = `(${data.unit})`;
+  byId('mae-unit').textContent = data.metric === 'rain_in' ? '' : `(${data.unit})`;
   renderLeaderboard();
   byId('leaderboard-note').textContent = data.is_comparable
     ? `Based on ${data.matched_hours} of the same station hours. Short histories can change quickly.`
     : `Rankings need at least ${data.min_samples} matching hours from two different forecast sources. Each forecast is saved ahead of time, then checked against our station.`;
   byId('leaderboard-note').textContent += ' Best Match can use HRRR here, so we don’t rank those two against each other.';
   if (data.metric === 'rain_in' && data.is_comparable && data.wet_hours === 0) {
-    byId('leaderboard-note').textContent += ' Only dry hours have been compared so far; this doesn’t show how the forecasts handle rain.';
+    byId('leaderboard-note').textContent += ' No shared hour reached 0.01 in of rain. Rankings need at least one wet hour.';
   }
   updateSources();
   drawChart();
@@ -289,6 +319,21 @@ async function loadComparison() {
 function renderLeaderboard() {
   const data = currentData;
   if (!data) return;
+  const rain = data.metric === 'rain_in';
+  byId('score-name').textContent = rain ? 'RAIN CSI' : 'AVG. MISS';
+  byId('rank-description').textContent = rain
+    ? 'At least 0.01 in counts as rain. Critical Success Index (CSI) measures hits divided by hits, misses and false alarms combined. Higher is better. A perfect score is 1.'
+    : 'We check each forecast against the same station hours. A smaller average miss is better.';
+  byId('detail-description').textContent = rain
+    ? 'Ties go to the smaller average miss on observed wet hours. Counts show hits, misses and false alarms, in that order.'
+    : 'High / low shows the direction of the errors. RMSE gives more weight to larger misses.';
+  byId('detail-one').textContent = rain ? 'HIT / MISS / FALSE' : 'HIGH / LOW';
+  byId('detail-two').textContent = rain ? 'WET-HOUR MISS (in)' : 'RMSE';
+  if (rain) {
+    byId('measurement-note').hidden = false;
+    byId('measurement-note').textContent = rainfallMethodMessage +
+      ` ${data.observation_hours ?? 0} station hours have usable rain totals. ${data.cold_hours ?? 0} hours below 34°F excluded for possible snow or ice. ${data.unknown_temperature_hours ?? 0} hours lack a temperature check. ${data.wet_hours ?? 0} shared wet hours.`;
+  }
   const body = byId('leaderboard');
   const detail = byId('leaderboard-detail');
   body.replaceChildren();
@@ -312,7 +357,7 @@ function renderLeaderboard() {
     const digits = data.metric === 'rain_in' ? 3 : 2;
     const hours = result.sample_count || (data.unsupported_providers?.includes(provider) ? 'No rainfall amounts' :
       sourceHealth(provider).last_error ? 'Update failed' : result.available_hours ? `${result.available_hours} matched · not ranked` : 'Waiting for matches');
-    const values = [result.rank || '—', result.provider, result.mae == null ? '—' : value(result.mae, digits), hours];
+    const values = [result.rank || '—', result.provider, rain ? value(result.csi, 3) : value(result.mae, digits), hours];
     values.forEach((entry, i) => {
       const cell = elt('td', entry);
       if (i === 0) cell.className = result.rank ? 'rank' : 'neutral';
@@ -320,8 +365,11 @@ function renderLeaderboard() {
     });
     body.append(row);
     const extra = elt('tr');
-    [result.provider, result.bias == null ? '—' : (result.bias >= 0 ? '+' : '') + value(result.bias, digits),
-      result.rmse == null ? '—' : value(result.rmse, digits)].forEach(entry => extra.append(elt('td', entry)));
+    const details = rain ? [result.provider,
+      result.hits == null ? '—' : [result.hits, result.misses, result.false_alarms].join(' / '),
+      value(result.wet_mae, 4)] : [result.provider, result.bias == null ? '—' : (result.bias >= 0 ? '+' : '') + value(result.bias, digits),
+      result.rmse == null ? '—' : value(result.rmse, digits)];
+    details.forEach(entry => extra.append(elt('td', entry)));
     detail.append(extra);
   });
 }
@@ -374,7 +422,7 @@ function drawChart() {
     note.className += ' health-error';
   }
   const result = sourceResult(selectedSource);
-  const qualified = result?.rank != null;
+  const qualified = result?.rank != null || (rainfall && result?.sample_count > 0);
   const points = qualified
     ? (currentData?.chart || []).filter(p => p.forecasts[selectedSource] != null && p.actual != null)
       .map(p => ({valid_at: p.valid_at, actual: p.actual, forecast: p.forecasts[selectedSource]}))
@@ -390,7 +438,7 @@ function drawChart() {
         ? 'We’re still waiting for this source’s first forecast.'
         : rainfall
           ? ['incomplete_history', 'hour_boundaries_unavailable'].includes(currentData.observation_status)
-              ? 'The rain readings don’t establish a total for these hours yet. Rain near an hour boundary or missing readings can leave a gap. Daily rainfall and the reported rate, when available, are shown above.'
+              ? 'The rain readings don’t establish a total for these hours yet. Rain near an hour boundary or missing readings can leave a gap. See Now & Plan for the daily rainfall and reported rate.'
               : 'We’re saving hourly rain forecasts. Comparisons will appear after those hours pass and the station has a complete rain history.'
           : collectingMessage;
     return;
@@ -509,7 +557,7 @@ function forecastHours(status, now) {
       if (!model && !nws) continue;
       const main = model || nws;
       hours.push({
-        at: row.at, forecast: true, model: model ? 'Open-Meteo' : 'NWS',
+        at: row.at, daylight: status.daylight?.[row.at], forecast: true, model: model ? 'Open-Meteo' : 'NWS',
         t: main.temperature_f, w: main.wind_mph, h: main.humidity_pct,
         nt: model ? nws?.temperature_f : null, nw: model ? nws?.wind_mph : null,
         outing: status.outings?.find(o => o.start === row.at && o.expires > now),
@@ -529,7 +577,7 @@ function forecastHours(status, now) {
         row.valid_at > row.issued_at + 21600
       )
         continue;
-      if (!hours.has(row.valid_at)) hours.set(row.valid_at, { at: row.valid_at, forecast: true });
+      if (!hours.has(row.valid_at)) hours.set(row.valid_at, { at: row.valid_at, daylight: status.daylight?.[row.valid_at], forecast: true });
       const point = hours.get(row.valid_at);
       point[name] = row.adaptive;
       point['n' + name] = row.nws;
@@ -550,12 +598,21 @@ function fullReport(row, field) {
 function outingIssue(row, gustLimit, dry) {
   if (Number.isFinite(gustLimit)) {
     if (!fullReport(row, 'gust_mph')) return 'Gust forecasts are incomplete.';
-    if (rounded(row.gust_mph.max) >= gustLimit) return 'Gusts reach your limit or higher.';
+    if (rounded(row.gust_mph.max) >= gustLimit) {
+      const names = Object.entries(row.gust_mph.models || {}).filter(([, n]) => n === row.gust_mph.max);
+      return names.length ? names.map(([model]) => model).join(' and ') + ' gusts reach ' +
+        rounded(row.gust_mph.max) + ' mph.' : 'Gusts reach your limit or higher.';
+    }
   }
   if (dry) {
     if (!fullReport(row, 'rain_in') || !fullReport(row, 'precip_in'))
       return 'Precipitation forecasts are incomplete.';
-    if (row.rain_in.max || row.precip_in.max) return 'At least one model expects precipitation.';
+    if (row.rain_in.max || row.precip_in.max) {
+      const wet = [row.rain_in, row.precip_in].sort((a, b) => b.max - a.max)[0];
+      const name = Object.keys(wet.models || {}).find(model => wet.models[model] === wet.max);
+      return name ? name + ' expects ' + (wet.max < 0.001 ? '<0.001' : value(wet.max, 3)) +
+        ' in of precipitation.' : 'At least one model expects precipitation.';
+    }
   }
   return '';
 }
@@ -571,14 +628,34 @@ function hourOutlook(p) {
   }
   return parts.length ? clockText(p.at) + ' to ' + clockText(p.at + 3600) + ' · ' + parts.join(' · ') : '';
 }
-function matchingHours(hours, minTemp, maxWind, gustLimit, dry) {
+function matchingHours(hours, minTemp, maxWind, gustLimit, dry, maxTemp = Infinity, daylight = false) {
   const complete = hours.filter((p) => [p.t, p.w, p.nt, p.nw].every(Number.isFinite));
   // Compare the tenths shown on the timeline, including at a threshold.
-  const meets = (temp, wind) => rounded(temp) >= minTemp && rounded(wind) < maxWind;
+  const meets = (temp, wind) => rounded(temp) >= minTemp && rounded(temp) <= maxTemp && rounded(wind) < maxWind;
   const candidates = complete.filter((p) => meets(p.t, p.w) && meets(p.nt, p.nw));
-  const issue = (p) => outingIssue(p.outing, gustLimit, dry);
+  const issue = (p) => {
+    const limits = [];
+    if (daylight && p.daylight !== true)
+      limits.push(p.daylight === false ? 'Outside daylight for some or all of the hour.' : 'Daylight estimate unavailable.');
+    if (Number.isFinite(gustLimit)) limits.push(outingIssue(p.outing, gustLimit, false));
+    if (dry) limits.push(outingIssue(p.outing, NaN, true));
+    return limits.filter(Boolean).join(' ');
+  };
+  const explain = (p) => {
+    if (!complete.includes(p)) return 'Missing temperature or wind forecast.';
+    const reasons = [];
+    const check = (name, t, w) => {
+      if (Number.isFinite(t) && (rounded(t) < minTemp || rounded(t) > maxTemp)) reasons.push(name + ' ' + rounded(t) + '°F');
+      if (Number.isFinite(w) && rounded(w) >= maxWind) reasons.push(name + ' wind ' + rounded(w) + ' mph');
+    };
+    check(areaView ? 'Open-Meteo' : 'Local', p.tempMethod === 'nws' ? NaN : p.t,
+      p.windMethod === 'nws' ? NaN : p.w);
+    check('NWS', p.nt, p.nw);
+    return [...reasons, issue(p)].filter(Boolean).join(' · ');
+  };
   return {
     complete,
+    explain,
     matches: candidates.filter((p) => !issue(p)),
     blocked: candidates.find(issue),
     split: complete.find((p) => meets(p.t, p.w) !== meets(p.nt, p.nw)),
@@ -616,6 +693,7 @@ function forecastNote(p) {
   );
 }
 function describe(p) {
+  if (statusError && !p.at) return ['Weather update unavailable.', 'Retry the update or check back in a few minutes.'];
   if (areaView) {
     if (!p.at) return ['Waiting for a fresh forecast.', 'Check back shortly for the next available hour.'];
     const last = upcoming.filter(q => q.model === p.model && Number.isFinite(q.t)).at(-1);
@@ -655,12 +733,12 @@ function describe(p) {
   if (position < points.length - 1 && lookingBack)
     return [
       p.recovered ? 'From the station archive.' : 'Earlier at the station.',
-      'Measured ' + when(p.at) + '. Explore the journal below for other days.',
+      'Measured ' + when(p.at) + '. Explore the Forecast Lab journal for other days.',
     ];
   if (!isFresh(p.at, Date.now() / 1000))
     return [
       'Last recorded conditions.',
-      'The station reading is from ' + when(p.at) + '. Check station health below.',
+      'The station reading is from ' + when(p.at) + '. See station health in Forecast Lab.',
     ];
   const prev = earlier.at(-1),
     change = Number.isFinite(prev?.t) && Number.isFinite(p.t) ? p.t - prev.t : null;
@@ -713,7 +791,7 @@ function selectPoint(index) {
     (s, i) => (s.className = i === position ? 'stop active' : 'stop'),
   );
   byId('when').textContent = p.at
-    ? when(p.at) + ' · ' + (areaView ? p.model + ' forecast' : p.forecast ? 'Local forecast' : p.missing ? 'Gap' : 'Station')
+    ? when(p.at) + ' · ' + (areaView ? p.model + ' forecast' : p.forecast ? 'Local forecast' : p.missing ? 'Gap' : currentStatus?.mode === 'demo' ? 'Demo' : 'Ecowitt station')
     : 'Mountain time';
   byId('deg').textContent = rounded(p.t);
   byId('wind').textContent = rounded(p.w) + ' mph wind';
@@ -784,7 +862,9 @@ function loadActivity() {
     const saved = JSON.parse(localStorage.getItem('barefoot-' + key));
     if (
       Array.isArray(saved) &&
-      (saved.length === 2 || (saved.length === 4 && typeof saved[3] === 'boolean')) &&
+      (saved.length === 2 || ([4, 6].includes(saved.length) && typeof saved[3] === 'boolean')) &&
+      (saved.length !== 6 || (typeof saved[5] === 'boolean' &&
+        Array.from(byId('max-temp').options).some(o => o.value === saved[4]))) &&
       saved.slice(0, 3).every((v, i) => Array.from(byId(['temp', 'limit', 'gust'][i]).options).some((o) => o.value === v))
     )
       pair = saved;
@@ -792,6 +872,8 @@ function loadActivity() {
   [byId('temp').value, byId('limit').value] = pair;
   byId('gust').value = pair[2] || '';
   byId('dry').checked = pair[3] || false;
+  byId('max-temp').value = pair[4] ?? (key === 'walk' ? '85°F' : '80°F');
+  byId('daylight').checked = pair[5] || false;
   renderPlan();
 }
 function renderPlan() {
@@ -799,7 +881,16 @@ function renderPlan() {
     limit = parseInt(byId('limit').value);
   const available = statusError ? [] : forecastHours(currentStatus, Date.now() / 1000);
   const gust = parseInt(byId('gust').value), dry = byId('dry').checked;
-  const { complete, matches, split, blocked } = matchingHours(available, min, limit, gust, dry);
+  const max = parseInt(byId('max-temp').value) || Infinity;
+  const { complete, matches, split, blocked, explain } =
+    matchingHours(available, min, limit, gust, dry, max, byId('daylight').checked);
+  const excluded = byId('excluded');
+  excluded.replaceChildren();
+  for (const point of available) {
+    const why = explain(point);
+    if (why) excluded.append(elt('li', clockText(point.at) + ' · ' + why));
+  }
+  byId('skips').hidden = !excluded.children.length;
   byId('outlook').textContent = '';
   const link = byId('compare');
   link.hidden = !complete.length;
@@ -837,7 +928,7 @@ function renderPlan() {
   const reasons = [];
   if (matches.length) reasons.push((usesOnlyNws(p) ? 'Your limits fit at ' : 'Both fit at ') +
     mark(p) + '. ' + conditions(p));
-  if (blocked) reasons.push('Why skip ' + mark(blocked) + '? ' + outingIssue(blocked.outing, gust, dry));
+  if (blocked) reasons.push('Why skip ' + mark(blocked) + '? ' + explain(blocked));
   else if (split) reasons.push('Only one forecast fits the temperature and wind limits at ' +
     mark(split) + '. ' + conditions(split));
   if (!reasons.length) reasons.push('Outside your limits at ' + mark(p) + '. ' + conditions(p));
@@ -1048,15 +1139,26 @@ function moveDay(delta) {
   selectedDay = keys[keys.indexOf(selectedDay || keys.at(-1)) + delta] || null;
   showDay();
 }
+let frame;
 function revealDetails() {
   const target = byId(location.hash.slice(1));
-  if (!target) return;
-  const section = target.closest('details');
-  if (section) {
-    section.open = true;
-    target.scrollIntoView();
+  const lab = byId('lab');
+  const active = Boolean(target && lab.contains(target));
+  lab.hidden = !active;
+  document.body.classList.toggle('in-lab', active);
+  byId('now-link').setAttribute('aria-current', active ? 'false' : 'page');
+  byId('lab-link').setAttribute('aria-current', active ? 'page' : 'false');
+  if (active) {
+    const detail = target.closest('details');
+    if (detail) detail.open = true;
+    if (target === lab || target === byId('science')) window.scrollTo(0, 0);
+    else target.scrollIntoView();
+  } else {
+    if (location.hash === '#now') window.scrollTo(0, 0);
+    scheduleLandscape();
   }
 }
+byId('retry').addEventListener('click', refresh);
 byId('scrub').addEventListener('input', (e) => selectPoint(Number(e.target.value)));
 byId('prev').addEventListener('click', () => selectPoint(position - 1));
 byId('next').addEventListener('click', () => selectPoint(position + 1));
@@ -1078,12 +1180,13 @@ if (!areaView) {
     renderCheck();
   });
 }
-for (const id of ['temp', 'limit', 'gust', 'dry'])
+for (const id of ['temp', 'limit', 'gust', 'dry', 'max-temp', 'daylight'])
   byId(id).addEventListener('change', () => {
     try {
       localStorage.setItem(
         'barefoot-' + byId('activity').value,
-        JSON.stringify([byId('temp').value, byId('limit').value, byId('gust').value, byId('dry').checked]),
+        JSON.stringify([byId('temp').value, byId('limit').value, byId('gust').value, byId('dry').checked,
+          byId('max-temp').value, byId('daylight').checked]),
       );
     } catch {}
     renderPlan();
@@ -1113,7 +1216,6 @@ if (typeof window !== 'undefined') {
 }
 
 // Keep the weather usable without canvas. Draw only the final selection per frame.
-let frame;
 function scheduleLandscape() {
   if (!byId('art').getContext) return;
   cancelAnimationFrame(frame);

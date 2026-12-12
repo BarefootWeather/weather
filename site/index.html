@@ -11,13 +11,12 @@
       name="description"
       content="Explore the next six hours on Colorado’s Front Range and find a time to get outside."
     />
-    <link rel="stylesheet" href="./style.css?v=50f9a77ecb16" />
-    <script src="./app.js?v=bd8e9628bbbf" defer></script>
+    <link rel="stylesheet" href="./style.css?v=5c320b290417" />
+    <script src="./app.js?v=df6c392f5c40" defer></script>
   </head>
-  <body>
-    <section id="demo-banner" class="demo-banner" hidden>
-      <strong>DEMO READINGS.</strong> These sample readings and results are made up so you can look around.
-    </section>
+  <body id="now">
+    <div id="demo-banner" class="demo-banner" hidden></div>
+    <noscript><p class="demo-banner">Enable JavaScript to see the Firestone weather station, hourly forecasts and planner.</p></noscript>
     <section class="sky" id="sky">
       <canvas id="art" aria-hidden="true"></canvas>
       <div class="wrap">
@@ -35,13 +34,18 @@
               /></svg
             >Barefoot Weather
           </div>
+          <nav aria-label="Weather views" id="views">
+            <a href="#now" id="now-link" aria-current="page">Now &amp; Plan</a>
+            <a href="#lab" id="lab-link">Forecast Lab</a>
+          </nav>
           <div class="date">
             <a href="#updates" id="status-label">Checking for updates…</a><span id="last-seen"></span>
           </div>
         </header>
+        <button id="retry" hidden>Retry update</button>
         <div class="main" aria-live="polite" aria-atomic="true">
           <p class="small">
-            <span id="site-name">Firestone area, Colorado</span> · <span id="when">Mountain time</span>
+            <span id="site-name">Firestone, Colorado</span> · <span id="when">Mountain time</span>
           </p>
           <div class="reading">
             <h1 class="degrees"><span id="deg">—</span><sup>°F</sup></h1>
@@ -64,7 +68,7 @@
               ></span>
             </div>
           </div>
-          <h2 class="story" id="story">Checking the outlook…</h2>
+          <h2 class="story" id="story">The next six hours in Firestone</h2>
           <p id="note" class="narrative"></p>
         </div>
       </div>
@@ -104,6 +108,20 @@
       </div>
     </section>
     <main class="page wrap">
+      <!-- station strip -->
+      <section class="station" aria-label="Latest station readings">
+        <p class="small">Latest at the station</p>
+        <p id="read-time"></p>
+        <p>
+          <span id="current-temp"></span>°F · <span id="current-humidity"></span>% humidity ·
+          <span id="current-wind"></span> mph wind
+        </p>
+        <p>
+          <span id="rain-period"></span> · <span id="current-rain"></span> in · <span id="rain-rate"></span>
+        </p>
+        <dl id="conditions"></dl>
+      </section>
+      <!-- planner -->
       <section class="walk">
         <div>
           <p class="small">On the Front Range</p>
@@ -132,6 +150,12 @@
                 <option>70°F</option>
               </select></label
             >
+            <label>and at most
+              <select id="max-temp" aria-label="Maximum temperature">
+                <option>70°F</option><option>75°F</option><option>80°F</option>
+                <option selected>85°F</option><option>90°F</option><option>95°F</option>
+                <option value="">No cap</option>
+              </select></label>
             with
             <label
               >wind under
@@ -155,20 +179,276 @@
                 <option value="40">Under 40 mph</option>
               </select>
             </label>
+            <label><input type="checkbox" id="daylight" /> Full hour in daylight</label>
             <label><input type="checkbox" id="dry" /> Avoid precipitation</label>
           </div>
           <p class="fine">Temperature and wind must fit both the <span id="forecast-name">Open-Meteo Best Match</span> and National Weather Service (NWS)
-            forecasts at the start. Optional limits check all three Open-Meteo models for the hour that follows.</p>
+            forecasts at the start. Gusts and precipitation use all three Open-Meteo models for the following hour. Daylight uses estimated sunrise and sunset in Firestone.</p>
         </div>
         <div class="result" aria-live="polite">
           <p class="small">Start times that fit</p>
           <h2 id="fit"></h2>
-          <p id="reason"></p>
+          <p id="reason">Checking the hourly outlook…</p>
           <p id="outlook"></p>
           <button id="compare" hidden></button>
+          <details id="skips" hidden>
+            <summary>Why other times missed</summary>
+            <ul id="excluded"></ul>
+          </details>
         </div>
       </section>
       <!-- station panels -->
+      <div id="lab" hidden>
+        <div class="lab-title">
+          <p class="small">Firestone · Colorado</p>
+          <h1>Forecast Lab</h1>
+          <p>Which forecasts come closest to what we measure here?</p>
+          <nav class="lab-index" aria-label="Jump to a comparison">
+            <a href="#rankings">Rankings</a>
+            <a href="#experiment">Local predictions</a>
+            <a href="#overlay">History chart</a>
+            <a href="#journal-title">Journal</a>
+            <a href="#check-title">Reveal a reading</a>
+            <a href="#updates">Station health</a>
+          </nav>
+          <details class="more-detail">
+            <summary>Station siting &amp; hardware</summary>
+            <p class="fine">An Ecowitt outdoor station measures conditions at one site. Forecasts represent a wider area. Nearby shelter can slow wind, and sunlight can warm a sensor in calm air. Mounting height, shielding and exposure haven’t been independently verified. These scores describe the fit at this station.</p>
+          </details>
+        </div>
+      <div id="science">
+        <section class="board">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">A CLOSER LOOK</p>
+              <h2>Our station and the forecasts</h2>
+              <p class="subtle">The latest station reading with forecasts saved for the nearest hour.</p>
+            </div>
+            <label class="source-picker"
+              >WEATHER<select id="snapshot-metric">
+                <option value="temperature_f">Temperature</option>
+                <option value="dew_point_f">Dew point</option>
+                <option value="humidity_pct">Humidity</option>
+                <option value="wind_mph">Wind speed</option>
+                <option value="rain_in">Hourly rainfall</option>
+              </select></label
+            >
+          </div>
+          <p id="snapshot-time" class="note" aria-live="polite">Loading the latest comparison…</p>
+          <div id="snapshot-values" class="snapshot-grid"></div>
+          <p class="note">
+            Forecast times can be up to 30 minutes before or after the station reading. This snapshot is
+            separate from the stricter comparisons below.
+          </p>
+        </section>
+        <section id="rankings" class="board">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">THE FORECASTS</p>
+              <h2>How the forecasts compare</h2>
+              <p class="subtle" id="rank-description">
+                Each forecast is checked against the same hours from our station. A smaller average miss is
+                better.
+              </p>
+            </div>
+            <form class="filters" id="filters">
+              <label
+                >WEATHER<select id="metric">
+                  <option value="temperature_f">Temperature</option>
+                  <option value="dew_point_f">Dew point</option>
+                <option value="humidity_pct">Humidity</option>
+                  <option value="wind_mph">Wind speed</option>
+                  <option value="rain_in">Rainfall</option>
+                </select></label
+              >
+              <label
+                >HOW FAR AHEAD<select id="horizon">
+                  <option value="0-6" selected>0–6 hours</option>
+                  <option value="6-12">6–12 hours</option>
+                  <option value="12-24">12–24 hours</option>
+                  <option value="24-48">24–48 hours</option>
+                  <option value="48-72">48–72 hours</option>
+                </select></label
+              >
+              <label
+                >OVER THE PAST<select id="days">
+                  <option value="7">7 days</option>
+                  <option value="30" selected>30 days</option>
+                  <option value="90">90 days</option>
+                </select></label
+              >
+            </form>
+          </div>
+          <div class="rank-meta">
+            <div>
+              <span id="match-count">Loading the comparisons…</span>
+              <div class="archive-counts">
+                <span id="obs-count">—</span> station readings ·
+                <span id="snapshot-count">— hourly forecast entries saved</span>
+              </div>
+            </div>
+            <span class="method-pill">SAME HOURS</span>
+          </div>
+          <p id="measurement-note" class="note" hidden></p>
+          <div class="table-scroll">
+            <table aria-label="How the forecasts compare">
+              <thead>
+                <tr>
+                  <th>RANK</th>
+                  <th>FORECAST</th>
+                  <th>
+                    <span id="score-name">AVG. MISS</span> <span id="mae-unit"></span>
+                  </th>
+                  <th>HOURS COMPARED</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboard">
+                <tr>
+                  <td colspan="4">Building up some weather history…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <details class="more-detail">
+            <summary>More detail</summary>
+            <p class="note" id="detail-description">
+              High / low shows whether forecasts tended to be high or low. RMSE gives more weight to larger
+              misses.
+            </p>
+            <div class="table-scroll">
+              <table aria-label="More forecast details">
+                <thead>
+                  <tr>
+                    <th>FORECAST</th>
+                    <th id="detail-one">HIGH / LOW</th>
+                    <th id="detail-two">RMSE</th>
+                  </tr>
+                </thead>
+                <tbody id="leaderboard-detail"></tbody>
+              </table>
+            </div>
+          </details>
+          <p id="leaderboard-note" class="note"></p>
+        </section>
+        <section id="experiment" class="board local-experiment" aria-labelledby="local-title">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">ADAPTIVE · EXPERIMENTAL</p>
+              <h2 id="local-title">A forecast that learns from our station</h2>
+              <p class="subtle">
+                We compare NWS, bias-corrected NWS and the latest reading. We choose the method with the lowest recent
+                error for each measurement and forecast range.
+              </p>
+            </div>
+            <label class="source-picker"
+              >WEATHER<select id="local-metric">
+                <option value="temperature_f">Temperature</option>
+                <option value="humidity_pct">Humidity</option>
+                <option value="wind_mph">Wind speed</option>
+              </select></label
+            >
+          </div>
+          <h3>The next six hours <span id="local-unit" class="subtle"></span></h3>
+          <p id="local-issued" class="note" aria-live="polite">Loading the experimental predictions…</p>
+          <div class="table-scroll">
+            <table aria-label="Experimental local predictions for the next six hours">
+              <thead>
+                <tr>
+                  <th>FOR</th>
+                  <th id="local-forecast-label">ADAPTIVE FORECAST</th>
+                  <th>NWS</th>
+                  <th>LATEST READING</th>
+                </tr>
+              </thead>
+              <tbody id="local-outlook"></tbody>
+            </table>
+          </div>
+          <p id="local-learning-note" class="note"></p>
+          <div class="section-heading local-accuracy-heading">
+            <div>
+              <h3>Does it predict more accurately?</h3>
+              <p class="subtle">
+                Average absolute miss on the same station hours, over the past 30 days. Smaller is better.
+              </p>
+            </div>
+            <div class="filters">
+              <label
+                >RESULTS<select id="local-evaluation">
+                  <option value="recorded">Saved predictions</option>
+                  <option value="replay">Historical replay</option>
+                  <option value="legacy">Original saved predictions (v1)</option>
+                </select></label
+              >
+              <label
+                >HOW FAR AHEAD<select id="local-horizon">
+                  <option value="0-1">Up to 1 hour</option>
+                  <option value="1-3">1–3 hours</option>
+                  <option value="3-6">3–6 hours</option>
+                </select></label
+              >
+            </div>
+          </div>
+          <p id="local-selection-note" class="note local-choice-note" aria-live="polite"></p>
+          <p id="local-evaluation-note" class="note local-context" aria-live="polite"></p>
+          <div class="table-scroll">
+            <table aria-label="Local predictions compared with NWS and the latest station reading">
+              <thead>
+                <tr>
+                  <th>METHOD</th>
+                  <th>AVG. MISS <span id="local-mae-unit"></span></th>
+                  <th>SHARED HOURS</th>
+                </tr>
+              </thead>
+              <tbody id="local-accuracy"></tbody>
+            </table>
+          </div>
+          <p id="local-score-note" class="note"></p>
+          <p class="note">
+            The latest-reading baseline assumes conditions stay unchanged. All methods use information
+            available at the same prediction time. Each target hour counts once per lead range, using the
+            latest eligible prediction before the measured reading. We require a station reading within 12
+            minutes of the target hour. Gaps are left out.
+          </p>
+          <p class="note">
+            The adaptive forecast is experimental; the best recent method may not be best for the next hour.
+            Rainfall is not predicted by this experiment. We estimate NWS conditions at the sensor time between two hourly forecasts.
+            We add the station’s difference from that estimate to the future NWS forecast, halving
+            the correction every two hours. If the reference is missing, the corrected forecast equals NWS.
+          </p>
+        </section>
+        <section id="overlay" class="board chart-card">
+          <div class="section-heading chart-heading">
+            <div>
+              <p class="eyebrow">LOOKING BACK</p>
+              <h2>Forecasts and what happened</h2>
+              <p class="subtle">
+                What the forecast said ahead of time, alongside what our station measured. Gaps mean no
+                matching reading.
+              </p>
+            </div>
+            <label class="source-picker"
+              >FORECAST<select id="source" aria-describedby="provider-note" disabled>
+                <option value="">Loading the forecasts…</option>
+              </select></label
+            >
+          </div>
+          <div class="chart-legend">
+            <span><i class="key measured"></i><span id="station-legend">Our station</span></span
+            ><span><i class="key predicted"></i>The saved forecast</span>
+          </div>
+          <p id="provider-note" class="note provider-note" aria-live="polite"></p>
+          <div class="plot" id="chart-wrap">
+            <svg
+              id="chart"
+              viewBox="0 0 960 300"
+              role="img"
+              aria-label="Our station readings compared with the saved forecast"
+              preserveAspectRatio="none"
+            ></svg>
+            <p class="empty-chart" id="empty-chart">Loading the forecasts…</p>
+          </div>
+        </section>
+      </div>
       <section class="journal" aria-labelledby="journal-title">
         <div class="row">
           <div>
@@ -211,247 +491,6 @@
         </div>
         <div id="comparison-plot" aria-live="polite"></div>
       </section>
-      <section class="station" aria-label="Latest station readings">
-        <p class="small">Latest at the station</p>
-        <p id="read-time"></p>
-        <p>
-          <span id="current-temp"></span>°F · <span id="current-humidity"></span>% humidity ·
-          <span id="current-wind"></span> mph wind
-        </p>
-        <p>
-          <span id="rain-period"></span> · <span id="current-rain"></span> in · <span id="rain-rate"></span>
-        </p>
-      </section>
-      <details id="science" class="more">
-        <summary>Behind the forecast</summary>
-        <section class="board">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">A CLOSER LOOK</p>
-              <h2>Our station and the forecasts</h2>
-              <p class="subtle">The latest station reading with forecasts saved for the nearest hour.</p>
-            </div>
-            <label class="source-picker"
-              >WEATHER<select id="snapshot-metric">
-                <option value="temperature_f">Temperature</option>
-                <option value="humidity_pct">Humidity</option>
-                <option value="wind_mph">Wind speed</option>
-                <option value="rain_in">Hourly rainfall</option>
-              </select></label
-            >
-          </div>
-          <p id="snapshot-time" class="note" aria-live="polite">Loading the latest comparison…</p>
-          <div id="snapshot-values" class="snapshot-grid"></div>
-          <p class="note">
-            Forecast times can be up to 30 minutes before or after the station reading. This snapshot is
-            separate from the stricter comparisons below.
-          </p>
-        </section>
-        <section class="board">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">THE FORECASTS</p>
-              <h2>How the forecasts compare</h2>
-              <p class="subtle">
-                Each forecast is checked against the same hours from our station. A smaller average miss is
-                better.
-              </p>
-            </div>
-            <form class="filters" id="filters">
-              <label
-                >WEATHER<select id="metric">
-                  <option value="temperature_f">Temperature</option>
-                  <option value="humidity_pct">Humidity</option>
-                  <option value="wind_mph">Wind speed</option>
-                  <option value="rain_in">Rainfall</option>
-                </select></label
-              >
-              <label
-                >HOW FAR AHEAD<select id="horizon">
-                  <option value="0-6" selected>0–6 hours</option>
-                  <option value="6-12">6–12 hours</option>
-                  <option value="12-24">12–24 hours</option>
-                  <option value="24-48">24–48 hours</option>
-                  <option value="48-72">48–72 hours</option>
-                </select></label
-              >
-              <label
-                >OVER THE PAST<select id="days">
-                  <option value="7">7 days</option>
-                  <option value="30" selected>30 days</option>
-                  <option value="90">90 days</option>
-                </select></label
-              >
-            </form>
-          </div>
-          <div class="rank-meta">
-            <div>
-              <span id="match-count">Loading the comparisons…</span>
-              <div class="archive-counts">
-                <span id="obs-count">—</span> station readings ·
-                <span id="snapshot-count">— hourly forecast entries saved</span>
-              </div>
-            </div>
-            <span class="method-pill">SAME HOURS</span>
-          </div>
-          <p id="measurement-note" class="note" hidden></p>
-          <div class="table-scroll">
-            <table aria-label="How the forecasts compare">
-              <thead>
-                <tr>
-                  <th>RANK</th>
-                  <th>FORECAST</th>
-                  <th title="Mean absolute error: the average size of each miss">
-                    AVG. MISS <span id="mae-unit"></span>
-                  </th>
-                  <th>HOURS COMPARED</th>
-                </tr>
-              </thead>
-              <tbody id="leaderboard">
-                <tr>
-                  <td colspan="4">Building up some weather history…</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <details class="more-detail">
-            <summary>More detail</summary>
-            <p class="note">
-              High / low shows whether forecasts tended to be high or low. RMSE gives more weight to larger
-              misses.
-            </p>
-            <div class="table-scroll">
-              <table aria-label="More forecast details">
-                <thead>
-                  <tr>
-                    <th>FORECAST</th>
-                    <th>HIGH / LOW</th>
-                    <th>RMSE</th>
-                  </tr>
-                </thead>
-                <tbody id="leaderboard-detail"></tbody>
-              </table>
-            </div>
-          </details>
-          <p id="leaderboard-note" class="note"></p>
-        </section>
-        <section class="board local-experiment" aria-labelledby="local-title">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">ADAPTIVE · EXPERIMENTAL</p>
-              <h2 id="local-title">A forecast that learns from our station</h2>
-              <p class="subtle">
-                NWS, the fixed local blend, or the latest reading: we choose the method with the lowest recent
-                error for each measurement and forecast range.
-              </p>
-            </div>
-            <label class="source-picker"
-              >WEATHER<select id="local-metric">
-                <option value="temperature_f">Temperature</option>
-                <option value="humidity_pct">Humidity</option>
-                <option value="wind_mph">Wind speed</option>
-              </select></label
-            >
-          </div>
-          <h3>The next six hours <span id="local-unit" class="subtle"></span></h3>
-          <p id="local-issued" class="note" aria-live="polite">Loading the experimental predictions…</p>
-          <div class="table-scroll">
-            <table aria-label="Experimental local predictions for the next six hours">
-              <thead>
-                <tr>
-                  <th>FOR</th>
-                  <th id="local-forecast-label">ADAPTIVE FORECAST</th>
-                  <th>NWS</th>
-                  <th>LATEST READING</th>
-                </tr>
-              </thead>
-              <tbody id="local-outlook"></tbody>
-            </table>
-          </div>
-          <p id="local-learning-note" class="note"></p>
-          <div class="section-heading local-accuracy-heading">
-            <div>
-              <h3>Does it predict more accurately?</h3>
-              <p class="subtle">
-                Average absolute miss on the same station hours, over the past 30 days. Smaller is better.
-              </p>
-            </div>
-            <div class="filters">
-              <label
-                >RESULTS<select id="local-evaluation">
-                  <option value="recorded">Saved predictions</option>
-                  <option value="replay">Historical replay</option>
-                </select></label
-              >
-              <label
-                >HOW FAR AHEAD<select id="local-horizon">
-                  <option value="0-1">Up to 1 hour</option>
-                  <option value="1-3">1–3 hours</option>
-                  <option value="3-6">3–6 hours</option>
-                </select></label
-              >
-            </div>
-          </div>
-          <p id="local-selection-note" class="note local-choice-note" aria-live="polite"></p>
-          <p id="local-evaluation-note" class="note local-context" aria-live="polite"></p>
-          <div class="table-scroll">
-            <table aria-label="Local predictions compared with NWS and the latest station reading">
-              <thead>
-                <tr>
-                  <th>METHOD</th>
-                  <th>AVG. MISS <span id="local-mae-unit"></span></th>
-                  <th>SHARED HOURS</th>
-                </tr>
-              </thead>
-              <tbody id="local-accuracy"></tbody>
-            </table>
-          </div>
-          <p id="local-score-note" class="note"></p>
-          <p class="note">
-            The latest-reading baseline assumes conditions stay unchanged. All methods use information
-            available at the same prediction time. Each target hour counts once per lead range, using the
-            latest eligible prediction before the measured reading. We require a station reading within 12
-            minutes of the target hour. Gaps are left out.
-          </p>
-          <p class="note">
-            The adaptive forecast is experimental; the best recent method may not be best for the next hour.
-            Rainfall is not predicted by this experiment. The fixed blend combines NWS and the latest reading,
-            with the station’s influence halving every two hours.
-          </p>
-        </section>
-        <section class="board chart-card">
-          <div class="section-heading chart-heading">
-            <div>
-              <p class="eyebrow">LOOKING BACK</p>
-              <h2>Forecasts and what happened</h2>
-              <p class="subtle">
-                What the forecast said ahead of time, alongside what our station measured. Gaps mean no
-                matching reading.
-              </p>
-            </div>
-            <label class="source-picker"
-              >FORECAST<select id="source" aria-describedby="provider-note" disabled>
-                <option value="">Loading the forecasts…</option>
-              </select></label
-            >
-          </div>
-          <div class="chart-legend">
-            <span><i class="key measured"></i><span id="station-legend">Our station</span></span
-            ><span><i class="key predicted"></i>The saved forecast</span>
-          </div>
-          <p id="provider-note" class="note provider-note" aria-live="polite"></p>
-          <div class="plot" id="chart-wrap">
-            <svg
-              id="chart"
-              viewBox="0 0 960 300"
-              role="img"
-              aria-label="Our station readings compared with the saved forecast"
-              preserveAspectRatio="none"
-            ></svg>
-            <p class="empty-chart" id="empty-chart">Loading the forecasts…</p>
-          </div>
-        </section>
-      </details>
       <details id="updates" class="more">
         <summary>Station health &amp; latest updates</summary>
         <section class="board">
@@ -465,6 +504,7 @@
           <div id="source-health" class="health-grid"></div>
         </section>
       </details>
+      </div>
       <!-- shared footer -->
       <footer id="credits">
         <span>Colorado Front Range · Mountain time · Illustrated sky</span
