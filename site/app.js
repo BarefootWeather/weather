@@ -82,6 +82,7 @@ async function loadStatus() {
   currentStatus = s;
   byId('site-name').textContent = s.site;
   const o = s.latest || {};
+  byId('rain-summary').hidden = !s.latest;
   byId('current-temp').textContent = value(o.temperature_f);
   byId('current-humidity').textContent = value(o.humidity_pct, 0);
   byId('current-wind').textContent = value(o.wind_mph);
@@ -110,23 +111,19 @@ async function loadStatus() {
   drawChart();
 }
 function renderConditions(data) {
-  const list = byId('conditions');
-  list.replaceChildren();
-  const add = (label, reading) => {
-    const pair = elt('div');
-    pair.append(elt('dt', label), elt('dd', reading));
-    list.append(pair);
+  const show = (id, reading, format) => {
+    byId(id).textContent = Number.isFinite(reading) ? format(reading) : '—';
   };
-  if (Number.isFinite(data.feels_like_f)) add('Feels like', rounded(data.feels_like_f) + '°F');
-  if (Number.isFinite(data.dew_point_f)) add('Dew point', rounded(data.dew_point_f) + '°F');
-  if (Number.isFinite(data.wind_direction_deg)) {
+  show('feels-like', data.feels_like_f, n => rounded(n) + '°F');
+  show('dew-point', data.dew_point_f, n => rounded(n) + '°F');
+  show('wind-from', data.wind_direction_deg, n => {
     const compass = 'N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW'.split(' ');
-    add('Wind from', compass[Math.round(data.wind_direction_deg / 22.5) % 16] + ' · ' + Math.round(data.wind_direction_deg) + '°');
-  }
-  if (Number.isFinite(data.pressure_hpa)) add('Relative pressure', rounded(data.pressure_hpa) + ' hPa');
-  if (Number.isFinite(data.change_3h_hpa)) add('Pressure · 3 hr', (data.change_3h_hpa > 0 ? '+' : '') + value(data.change_3h_hpa) + ' hPa');
-  if (Number.isFinite(data.uv_index)) add('UV index', rounded(data.uv_index));
-  if (Number.isFinite(data.solar_wm2)) add('Solar', rounded(data.solar_wm2) + ' W/m²');
+    return compass[Math.round(n / 22.5) % 16] + ' · ' + Math.round(n) + '°';
+  });
+  show('pressure', data.pressure_hpa, n => rounded(n) + ' hPa');
+  show('pressure-change', data.change_3h_hpa, n => (n > 0 ? '+' : '') + value(n) + ' hPa');
+  show('uv', data.uv_index, n => String(rounded(n)));
+  show('solar', data.solar_wm2, n => rounded(n) + ' W/m²');
 }
 
 function renderLocalPredictions() {
@@ -190,7 +187,9 @@ function renderLocalPredictions() {
     row.append(elt('td', method.label), elt('td', value(method.mae, 2)), elt('td', hours));
     body.append(row);
   }
-  byId('local-score-note').textContent = !hours
+  byId('local-score-note').textContent = mode === 'legacy' && metric === 'dew_point_f'
+    ? 'The original version did not predict dew point. Choose Saved predictions or Historical replay.'
+    : !hours
     ? mode === 'replay' ? 'No complete archived input and observation matches for this range.'
       : 'No completed, matching hours yet. Saved results start with this version; older readings do not count as adaptive predictions saved in advance.'
     : `${hours} shared ${hours === 1 ? 'hour' : 'hours'}${hours < (experiment?.min_samples || 12) ? ' · Provisional: fewer than 12 matching hours.' : '.'} A short record can change quickly; a lower error here does not establish skill in other seasons or storms.`;
@@ -209,7 +208,9 @@ function renderSnapshot() {
   const offset = snapshot.forecast_at == null ? null : Math.round(Math.abs(snapshot.forecast_at - snapshot.observed_at) / 60);
   const timing = offset ? ` (${offset} ${offset === 1 ? 'minute' : 'minutes'} ${snapshot.forecast_at > snapshot.observed_at ? 'after' : 'before'} the reading)` : '';
   byId('snapshot-time').textContent = `${metric === 'rain_in' ? 'Station hour ending' : 'Station reading'} ${when(snapshot.observed_at)}${snapshot.forecast_at == null ? ' · No forecast hour is close enough to match.' : ` · Forecast for ${when(snapshot.forecast_at)}${timing}`}`;
-  if (snapshot.cold) byId('snapshot-time').textContent += ' Below 34°F during this hour. Snow or ice may affect the gauge, so this hour is excluded from rankings.';
+  if (snapshot.temperature_screen === 'unknown')
+    byId('snapshot-time').textContent += ' Insufficient temperature coverage. This hour is excluded from rankings.';
+  if (snapshot.cold) byId('snapshot-time').textContent += ' At or below 34°F during this hour. Snow or ice may affect the gauge, so this hour is excluded from rankings.';
   const station = elt('div', null, 'snapshot-item');
   station.append(elt('span', 'Our station', 'subtle'), elt('strong', `${value(snapshot.station, digits)} ${unit}`));
   grid.append(station);
@@ -332,7 +333,7 @@ function renderLeaderboard() {
   if (rain) {
     byId('measurement-note').hidden = false;
     byId('measurement-note').textContent = rainfallMethodMessage +
-      ` ${data.observation_hours ?? 0} station hours have usable rain totals. ${data.cold_hours ?? 0} hours below 34°F excluded for possible snow or ice. ${data.unknown_temperature_hours ?? 0} hours lack a temperature check. ${data.wet_hours ?? 0} shared wet hours.`;
+      ` ${data.observation_hours ?? 0} station hours have usable rain totals. ${data.cold_hours ?? 0} hours at or below 34°F excluded for possible snow or ice. ${data.unknown_temperature_hours ?? 0} hours excluded for incomplete temperature coverage. ${data.wet_hours ?? 0} shared wet hours.`;
   }
   const body = byId('leaderboard');
   const detail = byId('leaderboard-detail');
@@ -437,7 +438,9 @@ function drawChart() {
       : state === 'Waiting for first update'
         ? 'We’re still waiting for this source’s first forecast.'
         : rainfall
-          ? ['incomplete_history', 'hour_boundaries_unavailable'].includes(currentData.observation_status)
+          ? currentData.observation_status === 'temperature_excluded'
+            ? 'No rain hours passed the temperature check. See the rain scoring rules above.'
+            : ['incomplete_history', 'hour_boundaries_unavailable'].includes(currentData.observation_status)
               ? 'The rain readings don’t establish a total for these hours yet. Rain near an hour boundary or missing readings can leave a gap. See Now & Plan for the daily rainfall and reported rate.'
               : 'We’re saving hourly rain forecasts. Comparisons will appear after those hours pass and the station has a complete rain history.'
           : collectingMessage;
@@ -743,11 +746,9 @@ function describe(p) {
   const prev = earlier.at(-1),
     change = Number.isFinite(prev?.t) && Number.isFinite(p.t) ? p.t - prev.t : null;
   const trend =
-    change == null
+    change == null || Math.abs(change) < 0.1
       ? ''
-      : Math.abs(change) < 0.1
-        ? 'Little change over the past hour.'
-        : 'About ' +
+      : 'About ' +
           rounded(Math.abs(change)) +
           '°F ' +
           (change > 0 ? 'warmer' : 'cooler') +
@@ -759,7 +760,7 @@ function describe(p) {
         ? change > 0
           ? 'Warming up on the Front Range.'
           : 'Cooling off on the Front Range.'
-        : 'At our weather station.';
+        : change == null ? 'Current conditions.' : 'Temperature holding steady.';
   const wind = upcoming.filter((q) => Math.abs(q.w - q.nw) >= 5)
     .sort((a,b) => Math.abs(b.w-b.nw) - Math.abs(a.w-a.nw))[0];
   const end = upcoming.filter((q) => Number.isFinite(q.t)).at(-1);
@@ -790,9 +791,11 @@ function selectPoint(index) {
   Array.from(byId('stops').children).forEach(
     (s, i) => (s.className = i === position ? 'stop active' : 'stop'),
   );
-  byId('when').textContent = p.at
-    ? when(p.at) + ' · ' + (areaView ? p.model + ' forecast' : p.forecast ? 'Local forecast' : p.missing ? 'Gap' : currentStatus?.mode === 'demo' ? 'Demo' : 'Ecowitt station')
-    : 'Mountain time';
+  byId('reading-source').textContent = areaView ? (p.model || 'Area') + ' forecast'
+    : p.forecast ? 'Local forecast' : p.missing ? 'Gap' : currentStatus?.mode === 'demo' ? 'Demo'
+    : p.at && p.at !== currentStatus?.latest?.observed_at ? 'Ecowitt archive' : 'Ecowitt station';
+  byId('when').textContent = p.at ? when(p.at) : 'Mountain time';
+  if (!areaView) byId('station-summary').hidden = !currentStatus?.latest || p.at === currentStatus.latest.observed_at;
   byId('deg').textContent = rounded(p.t);
   byId('wind').textContent = rounded(p.w) + ' mph wind';
   byId('rh').textContent = value(p.h, 0) + '% humidity';
@@ -882,6 +885,14 @@ function renderPlan() {
   const available = statusError ? [] : forecastHours(currentStatus, Date.now() / 1000);
   const gust = parseInt(byId('gust').value), dry = byId('dry').checked;
   const max = parseInt(byId('max-temp').value) || Infinity;
+  if (min >= max) {
+    byId('fit').textContent = 'Choose a wider temperature range.';
+    byId('reason').textContent = 'The maximum must be higher than the minimum.';
+    byId('outlook').textContent = '';
+    byId('skips').hidden = byId('compare').hidden = true;
+    byId('excluded').replaceChildren();
+    return;
+  }
   const { complete, matches, split, blocked, explain } =
     matchingHours(available, min, limit, gust, dry, max, byId('daylight').checked);
   const excluded = byId('excluded');
@@ -1056,7 +1067,7 @@ function renderCheck() {
   select.value = String(row.target);
   byId('check-caption').textContent = 'Saved ' + when(row.issued) +
     '. Which forecast came closest? “Last reading” assumes conditions stayed the same.';
-  const unit = { temperature_f: '°F', wind_mph: ' mph', humidity_pct: '%' }[metric];
+  const unit = { temperature_f: '°F', dew_point_f: '°F', wind_mph: ' mph', humidity_pct: '%' }[metric];
   const errorUnit = metric === 'humidity_pct' ? ' percentage points' : unit;
   const forecasts = [['Adaptive', row.adaptive], ['NWS', row.nws], ['Last reading', row.persistence]];
   const values = forecasts.map(([,v]) => v);

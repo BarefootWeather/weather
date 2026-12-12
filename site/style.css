@@ -859,14 +859,15 @@ header .date a {
   margin-top: 10px;
   max-width: 54ch;
 }
-.station {
+.station { padding: 20px 0; }
+.station-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px 16px;
   flex-wrap: wrap;
-  padding: 22px 0;
+  gap: 6px 18px;
 }
+.station-head h2 { font-size: 12px; }
+#rain-summary { margin-left: auto; }
 .journal {
   padding: 32px 0;
   border-block: 1px solid var(--stroke);
@@ -1099,12 +1100,7 @@ header .date a {
   .journal .rail {
     margin: 12px 0;
   }
-  .station {
-    display: block;
-  }
-  .station p {
-    margin: 6px 0;
-  }
+  #rain-summary { margin-left: 0; }
   .filters {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1192,17 +1188,18 @@ header .date a {
 .lab-title .small { color: #944528; }
 .lab-title .fine { max-width: 75ch; }
 #conditions {
-  display: flex;
-  flex-wrap: wrap;
-  flex-basis: 100%;
-  gap: 12px 32px;
-  margin: 8px 0 0;
+  display: grid;
+  grid-template-columns: repeat(7, auto);
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0 0;
 }
-#conditions:empty { display: none; }
 #conditions dt { color: var(--muted); font: 13px/1.6 Arial, sans-serif; }
 #conditions dd { font-size: 21px; margin: 0; }
-.station { border-bottom: 1px solid var(--stroke); min-height: 8rem; margin-bottom: 32px; }
-.page:has(.station) { padding-top: 12px; }
+#reading-source { white-space: nowrap; }
+@media (max-width: 1000px) {
+  #conditions { grid-template-columns: repeat(4, 1fr); }
+}
 #skips summary { font-size: 14px; padding: 14px 0 4px; }
 #excluded { padding-left: 1.1rem; margin: 0; font: 14px/1.65 Arial, sans-serif; }
 #retry { margin-top: 8px; padding: 6px 12px; border: 1px solid; border-radius: 4px; }
@@ -1211,8 +1208,9 @@ header .date a {
   header:has(#views) { height: auto; padding-top: 12px; flex-wrap: wrap; gap: 4px; }
   #views { order: 3; width: 100%; font-size: 14px; gap: 26px; }
   .main { padding-top: 18px; }
-  #conditions { gap: 10px 20px; }
-  .station { min-height: 10rem; }
+  .station-head { gap: 4px 14px; }
+  #conditions { gap: 10px; }
+  #conditions dd { font-size: 18px; }
   .sky:has(#views) { height: 580px; }
   .in-lab .sky:has(#views) { height: auto; }
 }
@@ -1230,4 +1228,15 @@ header .date a {
 @media (max-width: 370px) {
   header:has(#views) .date { display: flex; justify-content: space-between; width: 100%; max-width: none; }
   header:has(#views) .date span { margin-top: 0; }
+}
+
+@media (max-width: 570px) {
+  #conditions { grid-template-columns: repeat(3, 1fr); }
+  #conditions dt { font-size: 12px; }
+  .station p:not(.small) { font-size: 13px; }
+  .station { padding: 15px 0; }
+  #conditions div:nth-child(4) { grid-column: span 2; }
+  #conditions div:last-child { grid-column: span 2; }
+  .sky:has(#views) { height: 520px; }
+  .in-lab .sky:has(#views) { height: auto; }
 }

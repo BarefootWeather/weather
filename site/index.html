@@ -11,8 +11,8 @@
       name="description"
       content="Explore the next six hours on Colorado’s Front Range and find a time to get outside."
     />
-    <link rel="stylesheet" href="./style.css?v=5c320b290417" />
-    <script src="./app.js?v=df6c392f5c40" defer></script>
+    <link rel="stylesheet" href="./style.css?v=fc9037d621c3" />
+    <script src="./app.js?v=e127fa21894f" defer></script>
   </head>
   <body id="now">
     <div id="demo-banner" class="demo-banner" hidden></div>
@@ -45,10 +45,10 @@
         <button id="retry" hidden>Retry update</button>
         <div class="main" aria-live="polite" aria-atomic="true">
           <p class="small">
-            <span id="site-name">Firestone, Colorado</span> · <span id="when">Mountain time</span>
+            <span id="reading-source">Ecowitt station</span> · <span id="site-name">Firestone, Colorado</span> · <span id="when">Mountain time</span>
           </p>
           <div class="reading">
-            <h1 class="degrees"><span id="deg">—</span><sup>°F</sup></h1>
+            <h1 class="degrees" aria-describedby="reading-source when"><span id="deg">—</span><sup>°F</sup></h1>
             <div class="facts">
               <span
                 ><svg
@@ -68,11 +68,35 @@
               ></span>
             </div>
           </div>
-          <h2 class="story" id="story">The next six hours in Firestone</h2>
+          <p class="story" id="story"></p>
           <p id="note" class="narrative"></p>
         </div>
       </div>
     </section>
+    <!-- station strip -->
+    <section class="station wrap" aria-label="Latest station readings">
+      <div class="station-head">
+        <h2 class="small">Latest at the station</h2>
+        <p id="read-time"></p>
+        <p id="station-summary" hidden>
+          <span id="current-temp"></span>°F · <span id="current-humidity"></span>% humidity ·
+          <span id="current-wind"></span> mph wind
+        </p>
+        <p id="rain-summary" hidden>
+          <span id="rain-period"></span> · <span id="current-rain"></span> in · <span id="rain-rate"></span>
+        </p>
+      </div>
+      <dl id="conditions">
+        <div><dt>Feels like</dt><dd id="feels-like">—</dd></div>
+        <div><dt>Dew point</dt><dd id="dew-point">—</dd></div>
+        <div><dt>Wind from</dt><dd id="wind-from">—</dd></div>
+        <div><dt>Relative pressure</dt><dd id="pressure">—</dd></div>
+        <div><dt>Pressure · 3 hr</dt><dd id="pressure-change">—</dd></div>
+        <div><dt>UV index</dt><dd id="uv">—</dd></div>
+        <div><dt>Solar</dt><dd id="solar">—</dd></div>
+      </dl>
+    </section>
+    <!-- end station strip -->
     <section class="timeline">
       <div class="wrap">
         <div class="row">
@@ -108,20 +132,6 @@
       </div>
     </section>
     <main class="page wrap">
-      <!-- station strip -->
-      <section class="station" aria-label="Latest station readings">
-        <p class="small">Latest at the station</p>
-        <p id="read-time"></p>
-        <p>
-          <span id="current-temp"></span>°F · <span id="current-humidity"></span>% humidity ·
-          <span id="current-wind"></span> mph wind
-        </p>
-        <p>
-          <span id="rain-period"></span> · <span id="current-rain"></span> in · <span id="rain-rate"></span>
-        </p>
-        <dl id="conditions"></dl>
-      </section>
-      <!-- planner -->
       <section class="walk">
         <div>
           <p class="small">On the Front Range</p>
@@ -152,7 +162,7 @@
             >
             <label>and at most
               <select id="max-temp" aria-label="Maximum temperature">
-                <option>70°F</option><option>75°F</option><option>80°F</option>
+                <option>60°F</option><option>65°F</option><option>70°F</option><option>75°F</option><option>80°F</option>
                 <option selected>85°F</option><option>90°F</option><option>95°F</option>
                 <option value="">No cap</option>
               </select></label>
@@ -247,8 +257,7 @@
               <p class="eyebrow">THE FORECASTS</p>
               <h2>How the forecasts compare</h2>
               <p class="subtle" id="rank-description">
-                Each forecast is checked against the same hours from our station. A smaller average miss is
-                better.
+                We check forecasts against the same station hours.
               </p>
             </div>
             <form class="filters" id="filters">
@@ -289,6 +298,13 @@
             </div>
             <span class="method-pill">SAME HOURS</span>
           </div>
+          <details class="more-detail">
+            <summary>How we score rain</summary>
+            <p class="note">At least 0.01 in counts as rain. The Critical Success Index (CSI) divides hits by the total of hits,
+              misses and false alarms. Correct dry forecasts add no points. We break ties using the average
+              absolute error on observed wet hours. We require a temperature reading in each half hour and
+              exclude the hour if any reading is 34°F or colder. Delayed snowmelt can still affect the gauge.</p>
+          </details>
           <p id="measurement-note" class="note" hidden></p>
           <div class="table-scroll">
             <table aria-label="How the forecasts compare">
@@ -336,19 +352,20 @@
               <p class="eyebrow">ADAPTIVE · EXPERIMENTAL</p>
               <h2 id="local-title">A forecast that learns from our station</h2>
               <p class="subtle">
-                We compare NWS, bias-corrected NWS and the latest reading. We choose the method with the lowest recent
-                error for each measurement and forecast range.
+                We choose between NWS, bias-corrected NWS and the latest station reading for each measurement and forecast range.
+                We use <strong>14 days</strong> to choose a method and <strong>30 days</strong> to report accuracy.
               </p>
             </div>
             <label class="source-picker"
               >WEATHER<select id="local-metric">
                 <option value="temperature_f">Temperature</option>
+                <option value="dew_point_f">Dew point</option>
                 <option value="humidity_pct">Humidity</option>
                 <option value="wind_mph">Wind speed</option>
               </select></label
             >
           </div>
-          <h3>The next six hours <span id="local-unit" class="subtle"></span></h3>
+          <h3>Hourly predictions <span id="local-unit" class="subtle"></span></h3>
           <p id="local-issued" class="note" aria-live="polite">Loading the experimental predictions…</p>
           <div class="table-scroll">
             <table aria-label="Experimental local predictions for the next six hours">
@@ -410,7 +427,9 @@
             minutes of the target hour. Gaps are left out.
           </p>
           <p class="note">
-            The adaptive forecast is experimental; the best recent method may not be best for the next hour.
+            We estimate dew point from paired temperature and humidity readings and score it separately.
+            Relative humidity stays between 0% and 100%. Each measurement has its own forecast, so the
+            estimates can disagree. Recent performance can change.
             Rainfall is not predicted by this experiment. We estimate NWS conditions at the sensor time between two hourly forecasts.
             We add the station’s difference from that estimate to the future NWS forecast, halving
             the correction every two hours. If the reference is missing, the corrected forecast equals NWS.
@@ -477,7 +496,8 @@
             <select id="check-metric" aria-label="Measurement to compare">
               <option value="temperature_f">Temperature</option>
               <option value="wind_mph">Wind</option>
-              <option value="humidity_pct">Humidity</option>
+              <option value="dew_point_f">Dew point</option>
+                <option value="humidity_pct">Humidity</option>
             </select>
             <select id="check-range" aria-label="Forecast lead time">
               <option value="0-1">Up to 1 hour ahead</option>
