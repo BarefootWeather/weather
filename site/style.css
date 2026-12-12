@@ -1509,3 +1509,16 @@ input { accent-color:#156157; }
   .mc-insight { font-size:16px; }
   #events h2 { font-size:19px; }
 }
+
+#ready-state { color:var(--ink); font-weight:600; }
+#ready-checks { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px 36px; margin:20px 0; }
+#ready-checks label { display:grid; grid-template-columns:1fr auto; gap:6px 12px; font-size:14px; }
+#ready-checks strong { font-variant-numeric:tabular-nums; }
+#ready-checks progress { grid-column:1/-1; width:100%; height:9px; accent-color:#216957; }
+#ready-test { border-left:3px solid var(--stroke); padding-left:14px; }
+#model-readiness .filters { flex-shrink:0; }
+@media(max-width:760px) {
+  #ready-checks { grid-template-columns:1fr; }
+  #model-readiness .filters label { flex:1 1 125px; min-width:0; }
+  #model-readiness select { width:100%; padding-right:6px; }
+}

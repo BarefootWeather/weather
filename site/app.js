@@ -195,8 +195,91 @@ function renderV2() {
     pairs.map(([k,[count,mae,nws,last]])=>[names[k],count,value(mae,2),value(nws,2),value(last,2)]));
 }
 
+function renderReadiness() {
+  const results = byId('ready-results');
+  if (!results || typeof window === 'undefined') return;
+  const data = currentStatus?.forecast_v2?.readiness;
+  const field = byId('ready-field').value;
+  const lead = byId('ready-lead').value;
+  const view = data?.fields?.[field]?.[lead];
+  const cover = data?.coverage?.[field];
+  const state = byId('ready-state');
+  results.hidden = true;
+  if (!view || !cover || !data.minimum || !view.counts || !view.events ||
+      !Array.isArray(cover.seasons) || !Array.isArray(view.periods) || view.periods.length !== 2) {
+    state.textContent = 'Readiness data unavailable. The live forecast works independently.';
+    return;
+  }
+  const now = Date.now()/1000;
+  const stale = statusError || !isFresh(data.at, now);
+  const labels = {
+    days:'Well-sampled days', pairs:'Paired forecast hours', blocks:'Three-day blocks',
+    daypart:'Hours in least sampled 6-hour period', light:'Blocks with wind below 10 mph', windy:'Blocks with wind ≥10 mph'
+  };
+  if (!Number.isFinite(cover.slots) || !Number.isFinite(cover.expected) ||
+      !view.periods.every(p=>p && p.errors && Number.isInteger(p.paired)) ||
+      Object.keys(labels).some(k=>!Number.isInteger(view.counts[k]) || !(data.minimum[k]>0))) {
+    state.textContent = 'Readiness data incomplete. Waiting for an update.';
+    return;
+  }
+  const checks = byId('ready-checks');
+  checks.replaceChildren();
+  let met = 0;
+  for (const [key, title] of Object.entries(labels)) {
+    const count = view.counts[key], min = data.minimum[key];
+    const label = elt('label',title);
+    const bar = elt('progress');
+    bar.max = min;
+    bar.value = Math.min(count,min);
+    bar.setAttribute('aria-valuetext',count+' of '+min+' required');
+    label.append(elt('strong',count+' / '+min),bar);
+    checks.append(label);
+    if (count >= min) met++;
+  }
+  state.textContent = stale ? 'Stale snapshot · Waiting for a fresh readiness update.' :
+    view.fault ? 'Last trial attempt failed. The next hourly run will retry.' :
+    !view.ready ? 'Gathering evidence · '+met+' of '+Object.keys(labels).length+' checks met.' :
+    view.latest && now-view.latest<=4500 ? 'Testing in the background · Last saved '+when(view.latest)+' MT.' :
+    'Minimums met · Waiting for the next eligible hourly forecast.';
+  byId('ready-window').textContent = 'Last 90 days · '+cover.slots.toLocaleString('en-US')+' of '+
+    cover.expected.toLocaleString('en-US')+' quarter hours measured · Checked '+when(data.at)+' MT';
+  if (!stale && !view.counts.pairs && view.pending) {
+    byId('ready-window').textContent += '. The '+when(view.pending)+
+      ' MT forecast can be scored after '+when(view.pending+720)+' MT if a matching reading arrives.';
+  }
+  byId('ready-seasons').textContent = 'Well-sampled days in the past year · '+
+    ['Winter','Spring','Summer','Fall'].map((s,i)=>s+' '+cover.seasons[i]).join(' · ');
+  byId('ready-events').textContent = 'Three-day blocks with paired observations · Freezing '+view.events.freeze+
+    ' · Heat (≥90°F) '+view.events.heat+' · Wind (≥15 mph) '+view.events.wind+
+    '. Blocks can overlap across conditions. Independent storm count unknown.';
+  const host = byId('ready-test');
+  host.replaceChildren();
+  const [before, recent] = view.periods;
+  const unit = {temperature_f:'°F',dew_point_f:'°F',humidity_pct:'percentage points',wind_mph:'mph'}[field];
+  const names = {trial:'Trial',nws:'NWS',last:'Latest reading',selected:'V2',fixed:'Fixed correction',
+    ridge:'Ridge',gfs:'GFS',hrrr:'HRRR',ifs:'IFS'};
+  if (!before.saved && !recent.saved) {
+    host.append(elt('p','No trial forecasts have been verified in the past 90 days.','note'));
+  } else {
+    const finding = recent.state==='short' ? 'Too little recent evidence to judge a change.' :
+      recent.state==='no_gain' ? (before.state==='gain' ? 'Earlier gains did not hold up.' : 'No clear recent gain.') :
+      before.state==='gain' ? 'Both windows passed the error checks. Seasonal review is still needed.' :
+      'Recent gains need replication.';
+    host.append(elt('p',finding,'note'));
+    for (const [i, p] of view.periods.entries()) {
+      host.append(elt('p',(i?'Latest':'Earlier')+' 45 days · '+p.saved+' trial outcomes · '+
+        p.paired+' of '+p.eligible+' eligible hours shared across '+p.blocks+' blocks','note'));
+      if (p.paired) host.append(elt('p','Average miss in '+unit+' · '+Object.entries(p.errors)
+        .map(([key,v])=>names[key]+' '+value(v,2)).join(' · '),'note'));
+    }
+  }
+  host.append(elt('p','Trial version · '+data.version,'subtle'));
+  results.hidden = false;
+}
+
 function renderLocalPredictions() {
   renderV2();
+  renderReadiness();
   const experiment = currentStatus?.local_predictions;
   const metric = byId('local-metric').value || 'temperature_f';
   const mode = byId('local-evaluation').value || 'recorded';
@@ -589,6 +672,7 @@ if (!areaView) {
     return loadComparison();
   });
   byId('source').addEventListener('change', e => { selectedSource = e.target.value; drawChart(); });
+  ['ready-field','ready-lead'].forEach(id=>byId(id).addEventListener('change',renderReadiness));
   ['v2-field','v2-lead'].forEach(id=>byId(id).addEventListener('change',renderV2));
   ['local-metric', 'local-evaluation', 'local-horizon'].forEach(id => byId(id).addEventListener('change', renderLocalPredictions));
 }

@@ -11,11 +11,11 @@
       name="description"
       content="Firestone station readings, regional observations, local forecasts and forecast verification on Colorado’s Front Range."
     />
-    <link rel="stylesheet" href="./style.css?v=d2ce5e673b30" />
+    <link rel="stylesheet" href="./style.css?v=d82d1eb3eb50" />
     <script src="./verification.js?v=6b90d2496bba" defer></script>
     <script src="./microclimate.js?v=d1f9bda4c9b3" defer></script>
     <script src="./climate.js?v=168ab163aa68" defer></script>
-    <script src="./app.js?v=65a7bb839b1c" defer></script>
+    <script src="./app.js?v=d7b2b92ba729" defer></script>
   </head>
   <body id="now">
     <div id="demo-banner" class="demo-banner" hidden></div>
@@ -394,6 +394,7 @@
             <a href="#verification">Saved forecast accuracy</a>
             <a href="#rankings">Archive summary</a>
             <a href="#forecast-v2">Local Forecast V2</a>
+            <a href="#model-readiness">Model readiness</a>
             <a href="#experiment">Earlier local predictions</a>
             <a href="#overlay">Forecasts and what happened</a>
             <a href="#check-title">How close were we?</a>
@@ -598,6 +599,44 @@
             <p class="note">Once an hour we save up to six target hours. Errors use the nearest Ecowitt measurement within 12 minutes. Each method is compared with NWS and the last live station reading on the same hours. Coverage varies across rows. Best Match can share models with HRRR and is excluded from ensemble weights.</p>
             <p class="note">Each measurement and lead needs at least 168 paired hours across 12 three-day blocks in the past 60 days. An adjustment must reduce average misses by more than 5%, clear a minimum error difference and pass a paired block check against persistence, NWS and well-covered models. Otherwise we use NWS when available. Dew point and humidity are reconciled with temperature.</p>
             <p class="note">A range targets 90% coverage using earlier misses from the same issued method. We show actual coverage separately. Changing weather can affect coverage. The earlier adaptive experiment below has a separate ledger and selection policy.</p>
+          </details>
+        </section>
+        <section id="model-readiness" class="board local-experiment" aria-labelledby="ready-heading">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">NEXT EXPERIMENT · BACKGROUND ONLY</p>
+              <h2 id="ready-heading">Model readiness</h2>
+              <p class="subtle">Can we start testing a new local correction? The live forecast stays unchanged.</p>
+            </div>
+            <div class="filters">
+              <label>MEASUREMENT<select id="ready-field">
+                <option value="temperature_f">Temperature</option>
+                <option value="dew_point_f">Dew point</option>
+                <option value="humidity_pct">Humidity</option>
+                <option value="wind_mph">Wind speed</option>
+              </select></label>
+              <label>LEAD TIME<select id="ready-lead">
+                <option value="0-1">0–1 hour</option>
+                <option value="1-3">1–3 hours</option>
+                <option value="3-6">3–6 hours</option>
+              </select></label>
+            </div>
+          </div>
+          <p id="ready-state" role="status">Checking the saved forecasts…</p>
+          <div id="ready-results" hidden>
+            <p id="ready-window" class="note"></p>
+            <div id="ready-checks"></div>
+            <p id="ready-seasons" class="note"></p>
+            <p id="ready-events" class="note"></p>
+            <h3>How is the trial doing?</h3>
+            <div id="ready-test"></div>
+          </div>
+          <details class="more-detail">
+            <summary>How the experiment works</summary>
+            <p class="note">The last 90 completed Mountain days include gaps. Each counted day needs readings in at least 80% of its quarter hours. Seasonal counts use the same rule over 365 completed days. A recovered reading can verify a forecast but cannot become a past input.</p>
+            <p class="note">We pair each target hour once per lead with a saved V2 forecast, NWS, the latest live reading and a subsequent observation. The screen checks the least sampled six-hour part of the local day and wind at issue time. Three-day blocks begin at fixed UTC boundaries. One weather system can span blocks, so the number of independent events is unknown.</p>
+            <p class="note">Once every minimum is met, we fit a small set of decision trees to past NWS errors each hour with fresh inputs. We save the trial privately and check it against later readings. The minimums allow testing only. A new method would need repeatable gains across seasons and weather conditions before use.</p>
+            <p class="note">Each 45-day check needs 168 shared hours over 12 blocks and 80% overlap. The trial must beat NWS, the latest reading and V2, plus other methods available for at least 90% of eligible hours, by the V2 error and variability thresholds. Forecasts are scored as originally issued. These rolling checks are exploratory.</p>
           </details>
         </section>
         <section id="experiment" class="board local-experiment" aria-labelledby="local-title">
