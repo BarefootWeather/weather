@@ -1192,7 +1192,7 @@ header .date a {
 }
 #views a { text-decoration: none; padding: 8px 0; border-bottom: 2px solid transparent; }
 #views a:hover, #views [aria-current="page"] { border-color: currentColor; }
-.in-lab :is(.main, .timeline, .walk, .station, canvas) { display: none; }
+.in-lab :is(.sky,.timeline,.walk,.station,#extended), [data-view="area"] :is(#extended,#bulletin,#daylight-summary) { display: none; }
 .in-lab .sky { height: auto; background: #132e31; color: #fff6e2; }
 .lab-title { padding: 36px 0 24px; }
 .lab-title h1 { font-size: clamp(36px, 5vw, 62px); line-height: 1.3; letter-spacing: -.04em; }
@@ -1252,6 +1252,228 @@ header .date a {
   .in-lab .sky:has(#views) { height: auto; }
 }
 
+/* Observatory masthead, illustrated outlook and daily temperature scale. */
+.wrap { width:min(91%,1160px); }
+.mast { background:#132e31; color:#fff7e8; }
+.mast header { height:72px; border:0; }
+.brand { font-size:25px; }
+.brand svg { color:#ffbf74; width:34px; }
+#views { gap:clamp(14px,2vw,32px); font-size:14px; }
+#views a { padding:12px 0 9px; }
+#views [aria-current="page"] { color:#ffcf8a; }
+a { color:inherit; }
+header .date { font-size:12px; }
+#bulletin { font:13px/1.45 Arial,sans-serif; color:#2e4d47; background:#e1e9dd; }
+#bulletin .wrap { display:flex; align-items:baseline; gap:5px 18px; padding-block:9px; }
+#bulletin a { margin-left:auto; text-underline-offset:3px; white-space:nowrap; }
+#bulletin.warning { background:#ffdda9; color:#7c2a0b; font-weight:bold; }
+#bulletin b { white-space:nowrap; }
+.sky { height:auto; min-height:295px; }
+.sky::after { content:""; z-index:-1; position:absolute; inset:0; background:linear-gradient(90deg,#d5e7deed,#d4e4d6e8 30%,transparent 61%); }
+.sky.night::after { background:linear-gradient(90deg,#13283fed,#13283fe6 30%,transparent 60%); }
+.main { padding:24px 0 22px; }
+.degrees { font-size:clamp(82px,7.2vw,100px); }
+.facts { font-size:15px; line-height:1.55; }
+.story { font-size:26px; letter-spacing:-.7px; }
+.narrative { margin-top:4px; font-size:14px; }
+#daylight-summary { display:flex; flex-wrap:wrap; gap:4px 17px; font:600 13px/1.45 Arial,sans-serif; margin-top:14px; }
+.station { padding-block:15px 18px; }
+#conditions { margin-top:9px; }
+#conditions dd { font-variant-numeric:tabular-nums; }
+.timeline { padding:11px 0 16px; }
+.page { padding-top:0; }
+#extended { padding:23px 0; border-bottom:1px solid var(--stroke); }
+.line-head { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:5px; margin-bottom:10px; }
+#nws-asof,.guide,.empty-data,.lab-title>p:not(.small) { color:var(--muted); font:14px/1.5 Arial,sans-serif; }
+.guide { margin:8px 0; }
+.day-line { display:grid; grid-template-columns:130px 44px 1fr 50px 155px 52px; place-items:center stretch; text-align:right; gap:18px; border-block-start:1px solid #d8d8c9; padding:6px 0; font:15px/1.5 Arial,sans-serif; font-variant-numeric:tabular-nums; }
+.day-line b { text-align:left; }
+.day-line svg { width:100%; max-height:22px; }
+.day-line small { color:var(--muted); }
+.walk { padding-top:28px; }
+.walk h2 { font-size:32px; letter-spacing:-1px; }
+.lab-title { padding:25px 0 18px; }
+.lab-title h1 { font-size:38px; line-height:1.3; margin:1px 0 4px; }
+.lab-title .small { letter-spacing:1.5px; }
+.page :is(.journal,.explorer,#updates,.board) h2,#extended h2 { font-size:25px; letter-spacing:-.6px; }
+.page h1:focus,.degrees:focus { outline:none; }
+:focus-visible { outline:3px solid #d87936; outline-offset:3px; }
+.play { padding:20px 0; border-top:1px solid var(--stroke); }
+.play>summary,.issues summary { cursor:pointer; font-weight:bold; color:var(--accent); }
+.tools,.legends { display:flex; flex-wrap:wrap; gap:10px 18px; padding:14px 0; border-block:1px solid var(--stroke); }
+.tools label, .legends legend { display:grid; gap:5px; font:600 12px/1.45 Arial,sans-serif; color:var(--muted); }
+.tools :is(input,select) { font:14px Arial,sans-serif; min-width:0; color:var(--ink); background:#fffcf4; padding:6px 10px; min-height:38px; border:1px solid #889889; border-radius:4px; }
+.legends { display:block; border-top:none; }
+.legends summary { cursor:pointer; color:var(--accent); font:600 14px/1.6 Arial,sans-serif; }
+.legends[open] summary { margin-bottom:6px; }
+#read-time.outdated { color:#973514; font-weight:bold; }
+.legends fieldset { display:flex; flex-wrap:wrap; gap:2px 19px; border:0; padding:0; margin:0; width:100%; min-width:0; align-items:center; }
+.legends legend { float:left; width:147px; padding:7px 0; }
+.legends label,.name { display:inline-flex; gap:6px; align-items:center; }
+.legends label { font:14px/1.4 Arial,sans-serif; cursor:pointer; min-height:32px; }
+.legends input { margin:0; height:16px; width:16px; }
+.name svg { flex:none; }
+input { accent-color:#156157; }
+.series { display:block; width:100%; touch-action:pan-y; cursor:crosshair; font:12px Arial,sans-serif; fill:#415756; margin:9px 0 0; }
+.inspection { display:flex; flex-wrap:wrap; gap:6px 14px; padding:10px 12px; margin:6px 0; background:#e7e8d9; font:14px/1.45 Arial,sans-serif; font-variant-numeric:tabular-nums; }
+.inspection span { border-left:4px solid; padding-left:6px; }
+.time-picker { width:calc(100% - 58px); margin:0 0 12px 46px; height:30px; }
+.empty-data { padding:28px 0; }
+#comparison-body,#history-body { padding-bottom:15px; }
+#current-comparison,#daily-history,#availability { margin-top:22px; padding-top:20px; border-top:1px solid var(--stroke); }
+.report { font:14px/1.5 Arial,sans-serif; min-width:0; }
+.report td,.report th { text-align:left; border-bottom:1px solid var(--stroke); padding:10px 14px 10px 0; letter-spacing:0; }
+.report thead th { font-size:13px; }
+.report button { color:var(--accent); text-decoration:underline; text-underline-offset:3px; }
+#coverage-report { padding:14px 0 20px; border-block:1px solid var(--stroke); margin-bottom:14px; }
+.slots { display:flex; gap:2px; margin:12px 0; }
+.slots i { flex:1; height:24px; background:var(--accent); }
+.slots .missing { background:repeating-linear-gradient(45deg,#a34d26 0 2px,transparent 2px 4px); }
+#source-health { font-family:Arial,sans-serif; margin:10px 0; }
+.issues { padding-top:8px; }
+@media(max-width:1070px) {
+  .mast header:has(#views) { flex-wrap:wrap; height:auto; padding-top:12px; gap:2px 10px; }
+  #views { order:3; width:100%; justify-content:space-between; }
+  .brand { font-size:22px; }
+  .legends legend { float:none; width:auto; }
+  .sky::after { background:linear-gradient(90deg,#d6e8ddf5,#d6e8dddc 42%,transparent 75%); }
+}
+@media(max-width:760px) {
+  .wrap { width:92%; }
+  .mast header:has(#views) .date { max-width:45%; font-size:11px; width:auto; display:block; }
+  header .date span { font-size:11px; }
+  #views { font-size:13px; gap:0 9px; flex-wrap:wrap; }
+  .brand { font-size:20px; gap:6px; }
+  .brand svg { width:27px; }
+  #bulletin .wrap { flex-wrap:wrap; padding:6px 0; }
+  #alerts { order:3; width:100%; }
+  #bulletin { font-size:12px; }
+  .sky { min-height:0; }
+  .main { padding:15px 0 112px; }
+  .sky::after { background:linear-gradient(#d5e8e59c,#d5e7deed 57%,transparent 80%); }
+  .sky.night::after { background:linear-gradient(#14283d9c,#14283ded 57%,transparent 80%); }
+  .main .small { font-size:10px; letter-spacing:1.15px; }
+  .story { font-size:22px; }
+  .narrative { font-size:14px; max-width:480px; }
+  .degrees { font-size:clamp(58px,17vw,78px); }
+  .facts { font-size:13px; }
+  #daylight-summary { font-size:12px; margin-top:8px; gap:3px 12px; }
+  .day-line { grid-template-columns:94px 28px 1fr 32px 41px; gap:6px; font-size:13px; }
+  .day-line span:nth-last-child(2) { grid-row:2; grid-column:1/5; text-align:left; font-size:12px; color:var(--muted); }
+  .day-line small { grid-column:5; grid-row:1; }
+  .lab-title { padding:18px 0 14px; }
+  .lab-title h1 { font-size:32px; }
+  .tools { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .tools label,.tools :is(input,select) { min-width:0; width:100%; }
+  .tools :is(input,select) { padding:5px; font-size:13px; }
+  .legends fieldset { display:grid; grid-template-columns:1fr 1fr; gap:3px 8px; }
+  .legends label { font-size:13px; }
+  .legends svg { width:16px; }
+  .legends .name { gap:3px; }
+  .guide,.inspection,.lab-title>p:not(.small) { font-size:13px; }
+  .inspection b { width:100%; }
+  .inspection { gap:3px 8px; }
+  .report thead { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; }
+  .report tbody tr { display:block; border-top:1px solid var(--stroke); padding:9px 0; }
+  .report tbody :is(th,td) { display:flex; justify-content:space-between; gap:10px; text-align:right; padding:2px 0; border:none; }
+  .report td::before { content:attr(data-label); color:var(--muted); text-align:left; }
+  .report td { font-size:13px; }
+  .slots { gap:1px; }
+}
+@media(max-width:490px) {
+  #views { display:grid; grid-template-columns:repeat(6,1fr); gap:0; font-size:13px; }
+  #views a { grid-column:span 2; justify-self:center; padding:9px 3px 6px; }
+  #views a:nth-child(n+4) { grid-column:span 3; }
+  .brand { font-size:18px; }
+  .station-head #rain-summary { margin:0; }
+  .page :is(.journal,.explorer,#updates,.board) h2 { font-size:22px; }
+  .legends label { font-size:12px; }
+}
+
+.official-hours summary { color:var(--accent); font:600 14px/1.6 Arial,sans-serif; cursor:pointer; padding-block:4px; }
+@media(max-width:760px) {
+  #daylight-summary span:first-child { width:100%; }
+  .page .official-hours .report tbody tr { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .official-hours .report td { display:block; text-align:left; }
+  .official-hours .report td::before { display:block; }
+}
+
+/* History retains the journal alongside a separate, lazy climate archive. */
+#history .lab-title { padding-bottom:7px; }
+.history-nav, .quick-dates, .cl-legend { display:flex; flex-wrap:wrap; align-items:center; gap:5px 14px; }
+.history-nav { gap:24px; }
+.history-nav button { padding:7px 0; border-bottom:3px solid transparent; font-weight:bold; }
+.history-nav [aria-pressed=true] { border-color:var(--accent2); color:var(--accent2); }
+#climate-message:not(:empty) { font:14px/1.55 Arial,sans-serif; padding:12px 0; color:#8b3814; }
+#climate .tools { align-items:end; gap:10px 14px; padding-block:12px; }
+#climate #cl-dates { border-top:0; }
+.quick-dates { font:14px/1.4 Arial,sans-serif; }
+.quick-dates button,#cl-csv,#climate-retry { color:var(--accent); font:bold 14px/1.4 Arial,sans-serif; text-decoration:underline; text-underline-offset:4px; min-height:38px; }
+.quick-dates button:disabled { color:#666; text-decoration:none; }
+#cl-summary { margin-top:16px; }
+.cl-facts { display:grid; grid-template-columns:repeat(6,1fr); gap:14px; border-block:1px solid var(--stroke); padding:12px 0; margin:8px 0; }
+.cl-facts dt,.cl-facts dd:last-child { color:var(--muted); font:13px/1.5 Arial,sans-serif; }
+.cl-facts dd { margin:0; font-size:23px; font-variant-numeric:tabular-nums; }
+.cl-legend { font:14px/1.4 Arial,sans-serif; margin:18px 0 8px; }
+#cl-plot .inspection { margin-bottom:12px; }
+.cl-notes { padding:14px 0; border-block:1px solid var(--stroke); margin:15px 0; }
+.cl-notes summary { font-weight:bold; color:var(--accent); cursor:pointer; }
+.cl-notes p { max-width:96ch; margin:9px 0; font:14px/1.55 Arial,sans-serif; }
+#cl-table .quick-dates { justify-content:space-between; margin:10px 0; }
+#cl-inventory, #cl-table { font-variant-numeric:tabular-nums; }
+#climate .report { min-width:0; }
+
+#verification { min-width:0; font-variant-numeric:tabular-nums; }
+#vf-message { font:14px/1.5 Arial,sans-serif; color:var(--muted); padding:0 0 10px; }
+#verification .tools { align-items:end; gap:10px 14px; }
+#verification .tools input[type=number] { max-width:110px; }
+#verification .legends .tools { border:none; padding-bottom:0; }
+#verification .legends summary { padding:0; }
+#verification .cl-notes summary { padding:0; }
+#verification .legends label { min-width:0; }
+#verification .vf-map th:first-child { position:sticky; left:0; background:var(--paper,#f6f2e6); }
+#verification .vf-map th { white-space:normal; }
+#verification .vf-map button { white-space:nowrap; }
+#verification .legends input:disabled { opacity:.7; }
+#vf-results h2 { margin:20px 0 4px; }
+#vf-results .guide { max-width:100ch; margin:6px 0; }
+#vf-results .tools { margin-top:16px; }
+.vf-map { width:100%; border-collapse:separate; border-spacing:3px; font:15px/1.3 Arial,sans-serif; }
+.vf-map :is(th,td) { text-align:center; padding:7px 6px; border:0; white-space:nowrap; }
+.vf-map th:first-child { text-align:left; }
+.vf-map th { text-transform:none; letter-spacing:0; font-size:14px; }
+.vf-map button { min-height:34px; color:var(--accent); font-weight:bold; border-bottom:3px solid transparent; }
+.vf-map [aria-pressed=true] { color:var(--accent2); border-color:currentColor; }
+.vf-map tfoot { color:var(--muted); font-size:14px; }
+.vf-grid { display:grid; grid-template-columns:1fr 1fr; gap:5%; }
+.vf-bar { display:grid; grid-template-columns:86px 1fr minmax(53px,auto); gap:6px; align-items:center; font:13px/1.7 Arial,sans-serif; }
+.vf-bar span:last-child { text-align:right; }
+.vf-bar i { display:block; height:10px; background:#34756a; }
+.vf-bar .negative { background:#a95330; }
+@media(max-width:760px) {
+  .vf-grid { grid-template-columns:1fr; gap:0; }
+  .vf-map :is(td,th) { padding:5px 3px; font-size:13px; }
+  #verification .tools input[type=number] { max-width:100%; }
+  #vf-results .report :is(th,td) { white-space:normal; }
+  #vf-controls .tools label:first-child { grid-column:1/-1; }
+}
+@media(max-width:970px) {
+  .cl-facts { grid-template-columns:repeat(3,1fr); }
+}
+@media(max-width:760px) {
+  .quick-dates { grid-column:1/-1; gap:0 14px; }
+  #climate .quick-dates button { min-height:34px; font-size:13px; }
+  .history-nav { font-size:14px; gap:18px; }
+  .cl-facts { gap:9px 6px; }
+  .cl-facts dd { font-size:20px; }
+  .cl-facts dt,.cl-facts dd:last-child { font-size:12px; }
+  .cl-legend { font-size:13px; gap:6px 10px; }
+  .cl-legend svg { width:18px; }
+}
+@media(max-width:405px) {
+  .cl-facts { grid-template-columns:repeat(2,1fr); }
+}
+
 /* V2 uses the existing Lab typography with a compact horizontally scrollable comparison. */
 #forecast-v2 .section-heading { margin-top:12px; }
 #forecast-v2 .table-scroll { margin:12px 0; }
@@ -1267,4 +1489,23 @@ header .date a {
   #forecast-v2 #v2-comparison tbody :is(td,th) { white-space:normal; border:0; padding:3px 5px 3px 0; }
   #v2-comparison tbody td::before { content:attr(data-heading) " "; display:block; color:#53635e; font-size:12px; }
   #v2-comparison tbody th { grid-column:1/-1; }
+}
+
+/* History field notes */
+#microclimate h2, #events h2 { margin:16px 0 6px; font-size:23px; }
+.mc-insight { font:17px/1.52 Georgia,serif; max-width:88ch; margin:6px 0 12px; }
+#mc-retry { text-decoration:underline; padding:8px 0; }
+#mc-limit { width:108px; }
+#mc-chart .cl-legend { margin:10px 0; }
+#mc-chart .inspection { font-size:13px; }
+#mc-chart .inspection b { flex-basis:100%; }
+#events .cl-notes { margin:6px 0; padding:9px 0; }
+#events .cl-notes .table-scroll { max-height:280px; overflow:auto; }
+@media(max-width:760px) {
+  .history-nav { display:grid; grid-template-columns:1fr 1fr; gap:2px 12px; }
+  .history-nav button { text-align:left; }
+  #mc-profile .tools label:first-child,#mc-events .tools label:first-child { grid-column:1/-1; }
+  #mc-limit { width:100%; }
+  .mc-insight { font-size:16px; }
+  #events h2 { font-size:19px; }
 }
