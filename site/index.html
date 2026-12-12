@@ -11,8 +11,8 @@
       name="description"
       content="Explore the next six hours on Colorado’s Front Range and find a time to get outside."
     />
-    <link rel="stylesheet" href="./style.css?v=fc9037d621c3" />
-    <script src="./app.js?v=e127fa21894f" defer></script>
+    <link rel="stylesheet" href="./style.css?v=e019c7892288" />
+    <script src="./app.js?v=98593c020879" defer></script>
   </head>
   <body id="now">
     <div id="demo-banner" class="demo-banner" hidden></div>
@@ -59,7 +59,7 @@
                   stroke-linecap="round"
                 >
                   <path d="M2 9h10a3 3 0 1 0-3-3M2 13h17a3 3 0 1 0-3-3M4 17h9a2.5 2.5 0 1 1-2.5 2.5" /></svg
-                ><span id="wind"></span></span
+                ><span class="wind-pair"><span id="wind"></span><span id="live-gust" hidden></span></span></span
               ><span
                 ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
                   <path d="M12 2Q5 11 5 15a7 7 0 0 0 14 0Q19 11 12 2Z" />
@@ -78,12 +78,9 @@
       <div class="station-head">
         <h2 class="small">Latest at the station</h2>
         <p id="read-time"></p>
-        <p id="station-summary" hidden>
-          <span id="current-temp"></span>°F · <span id="current-humidity"></span>% humidity ·
-          <span id="current-wind"></span> mph wind
-        </p>
+        <p id="station-summary" hidden></p>
         <p id="rain-summary" hidden>
-          <span id="rain-period"></span> · <span id="current-rain"></span> in · <span id="rain-rate"></span>
+          <span id="current-rain"></span> · <span id="rain-rate"></span>
         </p>
       </div>
       <dl id="conditions">
@@ -214,15 +211,15 @@
           <h1>Forecast Lab</h1>
           <p>Which forecasts come closest to what we measure here?</p>
           <nav class="lab-index" aria-label="Jump to a comparison">
-            <a href="#rankings">Rankings</a>
+            <a href="#rankings">How the forecasts compare</a>
             <a href="#experiment">Local predictions</a>
-            <a href="#overlay">History chart</a>
-            <a href="#journal-title">Journal</a>
-            <a href="#check-title">Reveal a reading</a>
+            <a href="#overlay">Forecasts and what happened</a>
+            <a href="#journal-title">Weather journal</a>
+            <a href="#check-title">How close were we?</a>
             <a href="#updates">Station health</a>
           </nav>
           <details class="more-detail">
-            <summary>Station siting &amp; hardware</summary>
+            <summary>Station siting</summary>
             <p class="fine">An Ecowitt outdoor station measures conditions at one site. Forecasts represent a wider area. Nearby shelter can slow wind, and sunlight can warm a sensor in calm air. Mounting height, shielding and exposure haven’t been independently verified. These scores describe the fit at this station.</p>
           </details>
         </div>
@@ -301,8 +298,12 @@
           <details class="more-detail">
             <summary>How we score rain</summary>
             <p class="note">At least 0.01 in counts as rain. The Critical Success Index (CSI) divides hits by the total of hits,
-              misses and false alarms. Correct dry forecasts add no points. We break ties using the average
-              absolute error on observed wet hours. We require a temperature reading in each half hour and
+              misses and false alarms. When both the station and a forecast stay dry, CSI is undefined.
+              False alarms alone score zero. We break ties using the average absolute error on observed wet hours.</p>
+            <p class="note">Times mark the end of each hour. We use forecasts saved before the hour starts.
+              We estimate totals from archived counters without interpolation. When counters change across
+              an hour boundary, we omit the hour, so some rainy periods won’t appear.</p>
+            <p class="note">We require a temperature reading in each half hour and
               exclude the hour if any reading is 34°F or colder. Delayed snowmelt can still affect the gauge.</p>
           </details>
           <p id="measurement-note" class="note" hidden></p>
@@ -350,7 +351,7 @@
           <div class="section-heading">
             <div>
               <p class="eyebrow">ADAPTIVE · EXPERIMENTAL</p>
-              <h2 id="local-title">A forecast that learns from our station</h2>
+              <h2 id="local-title">Local predictions</h2>
               <p class="subtle">
                 We choose between NWS, bias-corrected NWS and the latest station reading for each measurement and forecast range.
                 We use <strong>14 days</strong> to choose a method and <strong>30 days</strong> to report accuracy.
@@ -380,7 +381,6 @@
               <tbody id="local-outlook"></tbody>
             </table>
           </div>
-          <p id="local-learning-note" class="note"></p>
           <div class="section-heading local-accuracy-heading">
             <div>
               <h3>Does it predict more accurately?</h3>
@@ -420,20 +420,26 @@
             </table>
           </div>
           <p id="local-score-note" class="note"></p>
-          <p class="note">
-            The latest-reading baseline assumes conditions stay unchanged. All methods use information
-            available at the same prediction time. Each target hour counts once per lead range, using the
-            latest eligible prediction before the measured reading. We require a station reading within 12
-            minutes of the target hour. Gaps are left out.
-          </p>
-          <p class="note">
-            We estimate dew point from paired temperature and humidity readings and score it separately.
-            Relative humidity stays between 0% and 100%. Each measurement has its own forecast, so the
-            estimates can disagree. Recent performance can change.
-            Rainfall is not predicted by this experiment. We estimate NWS conditions at the sensor time between two hourly forecasts.
-            We add the station’s difference from that estimate to the future NWS forecast, halving
-            the correction every two hours. If the reference is missing, the corrected forecast equals NWS.
-          </p>
+          <details class="more-detail" id="local-method">
+            <summary>How local predictions work</summary>
+            <p id="local-learning-note" class="note"></p>
+            <p class="note">
+              We estimate NWS conditions at the station reading time from two hourly forecasts.
+              We add the difference between the reading and that estimate to the NWS forecast,
+              halving the correction every two hours. Without a reference we use NWS unchanged.
+              Wind speed has a floor of 0 mph. Relative humidity stays between 0% and 100%.
+            </p>
+            <p class="note">
+              We estimate dew point from paired temperature and humidity readings. Each measurement
+              has its own forecast, so estimates can disagree. This experiment doesn’t predict rainfall.
+            </p>
+            <p class="note">
+              The latest-reading method assumes conditions stay the same. We compare methods using
+              information available at the same prediction time. Each target hour counts once per range.
+              We use the latest eligible forecast issued before the reading and require a reading
+              within 12 minutes of the target. We skip gaps.
+            </p>
+          </details>
         </section>
         <section id="overlay" class="board chart-card">
           <div class="section-heading chart-heading">
@@ -517,7 +523,7 @@
           <div class="section-heading">
             <div>
               <p class="eyebrow">KEEPING IN TOUCH</p>
-              <h2>Latest updates</h2>
+              <h2>Station health</h2>
               <p class="subtle">When we last heard from our station and each forecast source.</p>
             </div>
           </div>

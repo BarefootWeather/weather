@@ -12,7 +12,7 @@ let statusError = false;
 let comparisonLoading = true;
 let comparisonError = '';
 const collectingMessage = 'We’re saving the forecasts as they arrive. Once we have station readings for those same hours, we’ll show how they compare.';
-const rainfallMethodMessage = 'Rain only, not snow. Station amounts are estimates from archived counters; upload timing can differ from measurement timing. Matching counters on either side of an hour boundary let us use that hour without interpolation. Rain in that gap leaves the hour out, so some rainy periods won’t appear. Times mark the hour’s end; forecasts are saved before it starts.';
+const rainfallMethodMessage = 'Hourly rain estimates exclude snow. Upload timing can leave gaps, so some rainy periods won’t appear.';
 
 function when(value) {
   if (value == null) return 'Not yet';
@@ -83,12 +83,13 @@ async function loadStatus() {
   byId('site-name').textContent = s.site;
   const o = s.latest || {};
   byId('rain-summary').hidden = !s.latest;
-  byId('current-temp').textContent = value(o.temperature_f);
-  byId('current-humidity').textContent = value(o.humidity_pct, 0);
-  byId('current-wind').textContent = value(o.wind_mph);
-  byId('current-rain').textContent = value(o.rain_daily_in, 2);
-  byId('rain-period').textContent = o.rain_daily_in == null ? 'Daily total unavailable' : 'Station day total';
-  byId('rain-rate').textContent = o.rain_rate_in_hr == null ? 'Reported rate unavailable' : `Reported rate: ${value(o.rain_rate_in_hr, 2)} in/hr`;
+  const gust = s.conditions?.gust_mph;
+  byId('station-summary').textContent = s.latest ? [
+    value(o.temperature_f) + '°F', value(o.humidity_pct, 0) + '% humidity', value(o.wind_mph) + ' mph wind',
+    ...(Number.isFinite(gust) ? [rounded(gust) + ' mph gust'] : []),
+  ].join(' · ') : '';
+  byId('current-rain').textContent = o.rain_daily_in == null ? 'Daily rain unavailable' : `Rain today ${value(o.rain_daily_in, 2)} in`;
+  byId('rain-rate').textContent = o.rain_rate_in_hr == null ? 'Rate unavailable' : `Rate ${value(o.rain_rate_in_hr, 2)} in/hr`;
   byId('obs-count').textContent = Number(s.counts.observations).toLocaleString();
   byId('snapshot-count').textContent = `${Number(s.counts.forecasts).toLocaleString()} hourly forecast entries saved`;
   byId('last-seen').textContent = isoAge(o.observed_at);
@@ -156,7 +157,7 @@ function renderLocalPredictions() {
   if (statusError) byId('local-issued').textContent += ' We couldn’t refresh these results; showing the last loaded data.';
   const learning = experiment?.learning;
   byId('local-learning-note').textContent = adaptive && learning
-    ? `Methods are re-scored as new readings arrive, using the last ${learning.window_days} days. Each measurement and range needs ${learning.min_hours} matched hours spanning at least ${learning.min_span_days} days; NWS is used while learning. Older errors leave the learning window automatically.` : '';
+    ? `We use only outcomes available before each prediction, looking back ${learning.window_days} days. Until we have ${learning.min_hours} matched hours spanning at least ${learning.min_span_days} days for a measurement and range, we use NWS.` : '';
   const choice = fresh ? experiment?.selection?.[metric]?.[horizon] : null;
   byId('local-selection-note').textContent = !adaptive ? '' : !choice
     ? 'The next method choice will appear with a fresh prediction for this range.'
@@ -276,6 +277,7 @@ async function loadComparison() {
   byId('leaderboard-detail').replaceChildren();
   byId('leaderboard-note').textContent = '';
   const rainfall = byId('metric').value === 'rain_in';
+  comparisonHeadings(rainfall);
   byId('measurement-note').hidden = !rainfall && byId('metric').value !== 'dew_point_f';
   byId('measurement-note').textContent = rainfall
     ? rainfallMethodMessage : byId('metric').value === 'dew_point_f'
@@ -317,19 +319,22 @@ async function loadComparison() {
   updateSources();
   drawChart();
 }
-function renderLeaderboard() {
-  const data = currentData;
-  if (!data) return;
-  const rain = data.metric === 'rain_in';
+function comparisonHeadings(rain) {
   byId('score-name').textContent = rain ? 'RAIN CSI' : 'AVG. MISS';
   byId('rank-description').textContent = rain
-    ? 'At least 0.01 in counts as rain. Critical Success Index (CSI) measures hits divided by hits, misses and false alarms combined. Higher is better. A perfect score is 1.'
+    ? 'We count 0.01 in or more as rain. Higher CSI is better. A perfect score is 1.'
     : 'We check each forecast against the same station hours. A smaller average miss is better.';
   byId('detail-description').textContent = rain
     ? 'Ties go to the smaller average miss on observed wet hours. Counts show hits, misses and false alarms, in that order.'
     : 'High / low shows the direction of the errors. RMSE gives more weight to larger misses.';
-  byId('detail-one').textContent = rain ? 'HIT / MISS / FALSE' : 'HIGH / LOW';
-  byId('detail-two').textContent = rain ? 'WET-HOUR MISS (in)' : 'RMSE';
+  byId('detail-one').textContent = rain ? 'HITS / MISSES / FALSE ALARMS' : 'HIGH / LOW';
+  byId('detail-two').textContent = rain ? 'WET-HOUR MAE (in)' : 'RMSE';
+}
+function renderLeaderboard() {
+  const data = currentData;
+  if (!data) return;
+  const rain = data.metric === 'rain_in';
+  comparisonHeadings(rain);
   if (rain) {
     byId('measurement-note').hidden = false;
     byId('measurement-note').textContent = rainfallMethodMessage +
@@ -355,12 +360,21 @@ function renderLeaderboard() {
     const result = data.providers.find(row => row.provider === provider) || {provider, rank: null, mae: null, bias: null, rmse: null, sample_count: 0, available_hours: 0};
     const row = elt('tr');
     if (result.rank === 1) row.className = 'winner';
-    const digits = data.metric === 'rain_in' ? 3 : 2;
     const hours = result.sample_count || (data.unsupported_providers?.includes(provider) ? 'No rainfall amounts' :
       sourceHealth(provider).last_error ? 'Update failed' : result.available_hours ? `${result.available_hours} matched · not ranked` : 'Waiting for matches');
-    const values = [result.rank || '—', result.provider, rain ? value(result.csi, 3) : value(result.mae, digits), hours];
+    const noEvents = result.hits === 0 && result.misses === 0 && result.false_alarms === 0;
+    const score = rain ? (noEvents ? 'No rain events to score' : value(result.csi, 3)) : value(result.mae, 2);
+    const values = [result.rank || '—', result.provider, score, hours];
     values.forEach((entry, i) => {
       const cell = elt('td', entry);
+      if (rain && i === 2 && result.hits != null) {
+        const counts = [
+          result.hits + (result.hits === 1 ? ' hit' : ' hits'),
+          result.misses + (result.misses === 1 ? ' miss' : ' misses'),
+          result.false_alarms + (result.false_alarms === 1 ? ' false alarm' : ' false alarms'),
+        ];
+        cell.append(elt('small', counts.join(' · '), 'rain-events'));
+      }
       if (i === 0) cell.className = result.rank ? 'rank' : 'neutral';
       row.append(cell);
     });
@@ -368,8 +382,8 @@ function renderLeaderboard() {
     const extra = elt('tr');
     const details = rain ? [result.provider,
       result.hits == null ? '—' : [result.hits, result.misses, result.false_alarms].join(' / '),
-      value(result.wet_mae, 4)] : [result.provider, result.bias == null ? '—' : (result.bias >= 0 ? '+' : '') + value(result.bias, digits),
-      result.rmse == null ? '—' : value(result.rmse, digits)];
+      value(result.wet_mae, 4)] : [result.provider, result.bias == null ? '—' : (result.bias >= 0 ? '+' : '') + value(result.bias, 2),
+      result.rmse == null ? '—' : value(result.rmse, 2)];
     details.forEach(entry => extra.append(elt('td', entry)));
     detail.append(extra);
   });
@@ -795,7 +809,11 @@ function selectPoint(index) {
     : p.forecast ? 'Local forecast' : p.missing ? 'Gap' : currentStatus?.mode === 'demo' ? 'Demo'
     : p.at && p.at !== currentStatus?.latest?.observed_at ? 'Ecowitt archive' : 'Ecowitt station';
   byId('when').textContent = p.at ? when(p.at) : 'Mountain time';
-  if (!areaView) byId('station-summary').hidden = !currentStatus?.latest || p.at === currentStatus.latest.observed_at;
+  const atStation = !areaView && !p.forecast && !p.missing && p.at === currentStatus?.latest?.observed_at;
+  if (!areaView) byId('station-summary').hidden = !currentStatus?.latest || atStation;
+  const gust = atStation ? currentStatus?.conditions?.gust_mph : null;
+  byId('live-gust').hidden = !Number.isFinite(gust);
+  byId('live-gust').textContent = Number.isFinite(gust) ? rounded(gust) + ' mph gust' : '';
   byId('deg').textContent = rounded(p.t);
   byId('wind').textContent = rounded(p.w) + ' mph wind';
   byId('rh').textContent = value(p.h, 0) + '% humidity';
