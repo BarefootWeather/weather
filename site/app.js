@@ -1754,7 +1754,15 @@ function displayHealth(extra) {
   for (const v of q.slots) bar.append(elt('i',null,v?'present':'missing'));
   coverage.append(elt('h2',`${q.occupied} of ${q.expected} quarters covered · ${q.missing_slots} missing`),bar,
     elt('p','24 hours ending '+when(q.until)+' · Each segment covers 15 minutes. Green includes recovered readings. Stripes mark missing intervals.','guide'),
-    elt('p','Active archive since '+when(extra.first)+' · '+Number(s.counts.observations).toLocaleString()+' observations. History shows up to 30 days.','guide'));
+    elt('p','Archive since '+when(extra.first)+' · '+Number(s.counts.observations).toLocaleString()+' observations. History shows up to 30 days.','guide'));
+  const capacity = {normal:'Archive size is within the monitoring limits.',
+    watch:'Archive size is approaching a storage limit. Review capacity soon.',
+    urgent:'Archive size needs attention to keep new readings flowing.'};
+  if (Object.hasOwn(capacity,extra.capacity)) {
+    const warning = elt('p',capacity[extra.capacity],extra.capacity==='normal'?'guide':'issues');
+    if (extra.capacity!=='normal') warning.setAttribute('role','status');
+    coverage.append(warning);
+  }
   if (q.missing_slots) {
     const times = q.slots.flatMap((ok,i) => ok ? [] : [when(q.until-(q.slots.length-i)*900)]);
     const missing = elt('details',null,'issues');
