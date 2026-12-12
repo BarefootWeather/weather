@@ -1,6 +1,7 @@
 'use strict';
 const byId = id => document.getElementById(id);
 const areaView = document.documentElement?.dataset?.view === 'area';
+const stationView = document.documentElement?.dataset?.view === 'station';
 const controls = ['metric', 'horizon', 'days'];
 let currentData = null;
 let currentStatus = null;
@@ -52,6 +53,7 @@ async function loadStatus() {
   let s;
   try {
     s = await json('./data/status.json');
+    if (stationView && s?.scope !== 'station') throw new Error('Unexpected dashboard feed');
   } catch (error) {
     if (request !== statusRequest) return;
     statusError = true;
@@ -94,8 +96,8 @@ async function loadStatus() {
   health.replaceChildren();
   if (!s.sources.length) health.append(elt('p', 'We’re waiting for the first station and forecast updates.', 'subtle'));
   s.sources.forEach(item => health.append(healthCard(item)));
-  if (!s.configured.station && s.mode !== 'demo') health.prepend(elt('p', 'Our station connection hasn’t been set up yet.', 'health-error'));
-  if (!s.configured.coordinates && s.mode !== 'demo') health.prepend(elt('p', 'The forecast location hasn’t been set up yet.', 'health-error'));
+  if (s.configured && !s.configured.station && s.mode !== 'demo') health.prepend(elt('p', 'Our station connection hasn’t been set up yet.', 'health-error'));
+  if (s.configured && !s.configured.coordinates && s.mode !== 'demo') health.prepend(elt('p', 'The forecast location hasn’t been set up yet.', 'health-error'));
   updateSources();
   renderSnapshot();
   renderAlmanac();
@@ -378,6 +380,10 @@ function drawChart() {
       .map(p => ({valid_at: p.valid_at, actual: p.actual, forecast: p.forecasts[selectedSource]}))
     : (currentData?.provisional?.[selectedSource] || []).filter(p => p.forecast != null && p.actual != null);
   if (!points.length) {
+    if (stationView && result?.available_hours && !health.last_error) {
+      empty.textContent = 'The scores include earlier verified hours. This chart starts with forecasts saved for the Firestone town center. New points appear as those hours pass.';
+      return;
+    }
     empty.textContent = health.last_error
       ? 'We couldn’t get this forecast’s latest update. A comparison will appear when updates resume and we have station readings for the same hours.'
       : state === 'Waiting for first update'
