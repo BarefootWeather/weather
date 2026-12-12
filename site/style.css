@@ -1251,3 +1251,20 @@ header .date a {
   .sky:has(#views) { height: 520px; }
   .in-lab .sky:has(#views) { height: auto; }
 }
+
+/* V2 uses the existing Lab typography with a compact horizontally scrollable comparison. */
+#forecast-v2 .section-heading { margin-top:12px; }
+#forecast-v2 .table-scroll { margin:12px 0; }
+#forecast-v2 table { font:14px/1.4 Arial,sans-serif; font-variant-numeric:tabular-nums; }
+#forecast-v2 table :is(th,td) { white-space:nowrap; padding:9px 11px 9px 0; text-align:left; }
+#forecast-v2 tbody th { font-weight:600; }
+#forecast-v2 .table-scroll:focus-visible { outline:2px solid #aa542e; }
+#v2-comparison tbody td:first-of-type { color:#13594e; font-weight:bold; }
+@media(max-width:760px) {
+  #forecast-v2 table { font-size:13px; }
+  #forecast-v2 #v2-comparison tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:9px 0; border-bottom:1px solid #c7cbc0; }
+  #forecast-v2 #v2-comparison thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  #forecast-v2 #v2-comparison tbody :is(td,th) { white-space:normal; border:0; padding:3px 5px 3px 0; }
+  #v2-comparison tbody td::before { content:attr(data-heading) " "; display:block; color:#53635e; font-size:12px; }
+  #v2-comparison tbody th { grid-column:1/-1; }
+}

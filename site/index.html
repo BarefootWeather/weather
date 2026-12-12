@@ -11,8 +11,8 @@
       name="description"
       content="Explore the next six hours on Colorado’s Front Range and find a time to get outside."
     />
-    <link rel="stylesheet" href="./style.css?v=e019c7892288" />
-    <script src="./app.js?v=98593c020879" defer></script>
+    <link rel="stylesheet" href="./style.css?v=3953586ceb99" />
+    <script src="./app.js?v=20edcab76938" defer></script>
   </head>
   <body id="now">
     <div id="demo-banner" class="demo-banner" hidden></div>
@@ -212,7 +212,8 @@
           <p>Which forecasts come closest to what we measure here?</p>
           <nav class="lab-index" aria-label="Jump to a comparison">
             <a href="#rankings">How the forecasts compare</a>
-            <a href="#experiment">Local predictions</a>
+            <a href="#forecast-v2">Local Forecast V2</a>
+            <a href="#experiment">Earlier local predictions</a>
             <a href="#overlay">Forecasts and what happened</a>
             <a href="#journal-title">Weather journal</a>
             <a href="#check-title">How close were we?</a>
@@ -346,6 +347,39 @@
             </div>
           </details>
           <p id="leaderboard-note" class="note"></p>
+        </section>
+        <section id="forecast-v2" class="board local-experiment" aria-labelledby="v2-heading">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">STATION EXPERIMENT · V2</p>
+              <h2 id="v2-heading">Barefoot Local Forecast</h2>
+              <p class="subtle">We test local adjustments alongside the official forecast. Follow NWS for warnings.</p>
+            </div>
+            <label class="source-picker">MEASUREMENT<select id="v2-field">
+              <option value="temperature_f">Temperature</option>
+              <option value="dew_point_f">Dew point</option>
+              <option value="humidity_pct">Humidity</option>
+              <option value="wind_mph">Wind speed</option>
+            </select></label>
+          </div>
+          <p id="v2-message" class="note" role="status">Checking the experimental archive…</p>
+          <div id="v2-comparison"></div>
+          <div class="section-heading">
+            <h3>How did the saved methods do?</h3>
+            <label class="source-picker">LEAD TIME<select id="v2-lead">
+              <option value="0-1">0–1 hour</option>
+              <option value="1-3">1–3 hours</option>
+              <option value="3-6">3–6 hours</option>
+            </select></label>
+          </div>
+          <p id="v2-sample" class="note" role="status"></p>
+          <div id="v2-scores"></div>
+          <details class="more-detail">
+            <summary>When do we use a local correction?</summary>
+            <p class="note">Once an hour we save up to six target hours. Errors use the nearest Ecowitt measurement within 12 minutes. Each method is compared with NWS and the last live station reading on the same hours. Coverage varies across rows. Best Match can share models with HRRR and is excluded from ensemble weights.</p>
+            <p class="note">Each measurement and lead needs at least 168 paired hours across 12 three-day blocks in the past 60 days. An adjustment must reduce average misses by more than 5%, clear a minimum error difference and pass a paired block check against persistence, NWS and well-covered models. Otherwise we use NWS when available. Dew point and humidity are reconciled with temperature.</p>
+            <p class="note">A range targets 90% coverage using earlier misses from the same issued method. We show actual coverage separately. Changing weather can affect coverage. The earlier adaptive experiment below has a separate ledger and selection policy.</p>
+          </details>
         </section>
         <section id="experiment" class="board local-experiment" aria-labelledby="local-title">
           <div class="section-heading">

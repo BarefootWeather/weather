@@ -127,7 +127,76 @@ function renderConditions(data) {
   show('solar', data.solar_wm2, n => rounded(n) + ' W/m²');
 }
 
+function renderV2() {
+  const screen = byId('v2-comparison');
+  if (!screen || typeof window === 'undefined') return;
+  const data = currentStatus?.forecast_v2;
+  const metric = byId('v2-field').value;
+  const lead = byId('v2-lead').value;
+  const unit = {temperature_f:'°F',dew_point_f:'°F',humidity_pct:'%',wind_mph:'mph'}[metric];
+  const names = {nws:'NWS',last:'Latest reading',blend:'Best Match',hrrr:'HRRR',gfs:'GFS',ifs:'IFS',
+    fast:'1 h decay',fixed:'2 h decay',slow:'4 h decay',dynamic:'Adaptive decay',history:'Historical bias',
+    trend:'Trend',ridge:'Ridge regression',ensemble:'Weighted ensemble',derived:'Derived',selected:'V2 as issued'};
+  const reasons = {stale:'Station input stale or missing',short:'Insufficient history',no_gain:'No clear improvement',
+    no_nws:'NWS unavailable',consistent:'Consistent with temperature',qualified:'Passed paired checks'};
+  const scores = byId('v2-scores');
+  screen.replaceChildren();
+  scores.replaceChildren();
+  function table(host,caption,headers,rows) {
+    const wrap=elt('div',null,'table-scroll');
+    wrap.tabIndex=0;
+    wrap.setAttribute('role','region');
+    wrap.setAttribute('aria-label',caption);
+    const grid=elt('table');
+    grid.setAttribute('aria-label',caption);
+    const head=elt('thead'), tr=elt('tr'), body=elt('tbody');
+    headers.forEach(s=>tr.append(elt('th',s)));
+    head.append(tr);
+    for (const row of rows) {
+      const line=elt('tr');
+      row.forEach((s,i)=>{
+        const cell=elt(i?'td':'th',s);
+        cell.dataset.heading=headers[i];
+        line.append(cell);
+      });
+      body.append(line);
+    }
+    grid.append(head,body);
+    wrap.append(grid);
+    host.append(wrap);
+  }
+  const now=Date.now()/1000;
+  const stale=data?.issued && (now-data.issued>4500 || data.issued>now+180);
+  const rows=stale ? [] : (data?.hours || []).filter(([t,,fields])=>t>now && fields[metric]);
+  byId('v2-message').textContent=(statusError?'Update failed. ':'')+(stale?'Last issue is stale. Waiting for a new forecast.':
+    !data?'Experimental archive unavailable.':!rows.length?'No current verified inputs for this measurement.':
+    'Saved '+when(data.issued)+' MT · '+unit+' · '+(rows.some(r=>r[2][metric].range)?
+      'Empirical ranges shown where supported.':'Too little evidence for reliable uncertainty ranges.'));
+  if (rows.length) {
+    const cols=['nws','gfs','hrrr','ifs','blend'].filter(k=>k==='nws'||rows.some(r=>r[2][metric].external[k]));
+    table(screen,'Forecasts in '+unit,['Target · MT','V2','Method','Reason','Range',...cols.map(k=>names[k])],
+      rows.map(([t,,fields])=>{
+        const r=fields[metric];
+        return [when(t),value(r.value),names[r.method],reasons[r.why],
+          r.range?r.range.map(v=>value(v)).join(' to '):'—',...cols.map(k=>value(r.external[k]?.[0]))];
+      }));
+    const captions=cols.map(k=>{
+      const times=[...new Set(rows.map(r=>r[2][metric].external[k]?.[1]).filter(Boolean))];
+      return times.length ? names[k]+' '+times.map(when).join(', ') : names[k]+' unavailable';
+    });
+    screen.append(elt('p','Forecast receipts · MT · '+captions.join(' · '),'note'));
+  }
+  const stats=data?.scores?.[metric]?.[lead];
+  const pairs=Object.entries(stats?.pairs || {});
+  byId('v2-sample').textContent=!stats?'Scores unavailable.':`${stats.total} verified hours · 60 days · ${stats.intervals?
+    stats.covered+' of '+stats.intervals+' issued ranges contained the reading.':'No verified ranges yet.'} ${pairs.length?
+    'Average absolute miss in '+(unit==='%'?'percentage points':unit)+'. Read across each row.':'Waiting for shared outcomes.'}`;
+  if (pairs.length) table(scores,'Paired absolute errors',['Method','Hours','Miss','NWS','Latest reading'],
+    pairs.map(([k,[count,mae,nws,last]])=>[names[k],count,value(mae,2),value(nws,2),value(last,2)]));
+}
+
 function renderLocalPredictions() {
+  renderV2();
   const experiment = currentStatus?.local_predictions;
   const metric = byId('local-metric').value || 'temperature_f';
   const mode = byId('local-evaluation').value || 'recorded';
@@ -516,6 +585,7 @@ if (!areaView) {
     return loadComparison();
   });
   byId('source').addEventListener('change', e => { selectedSource = e.target.value; drawChart(); });
+  ['v2-field','v2-lead'].forEach(id=>byId(id).addEventListener('change',renderV2));
   ['local-metric', 'local-evaluation', 'local-horizon'].forEach(id => byId(id).addEventListener('change', renderLocalPredictions));
 }
 
