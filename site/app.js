@@ -1,0 +1,1442 @@
+'use strict';
+const byId = id => document.getElementById(id);
+const areaView = document.documentElement?.dataset?.view === 'area';
+const controls = ['metric', 'horizon', 'days'];
+let currentData = null;
+let currentStatus = null;
+let selectedSource = '';
+let comparisonRequest = 0;
+let statusRequest = 0;
+let statusError = false;
+let comparisonLoading = true;
+let comparisonError = '';
+const collectingMessage = 'We’re saving the forecasts as they arrive. Once we have station readings for those same hours, we’ll show how they compare.';
+const rainfallMethodMessage = 'Rain only, not snow. Station amounts are estimates from archived counters; upload timing can differ from measurement timing. Matching counters on either side of an hour boundary let us use that hour without interpolation. Rain in that gap leaves the hour out, so some rainy periods won’t appear. Times mark the hour’s end; forecasts are saved before it starts.';
+
+function when(value) {
+  if (value == null) return 'Not yet';
+  return new Date(value * 1000).toLocaleString('en-US', { timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+function value(value, digits = 1) { return value == null ? '—' : Number(value).toFixed(digits); }
+function elt(tag, text, className) {
+  const n = document.createElement(tag);
+  if (text != null) n.textContent = String(text);
+  if (className) n.className = className;
+  return n;
+}
+function isoAge(seconds) {
+  if (seconds == null) return 'No station readings yet';
+  const minutes = Math.max(0, Math.floor((Date.now() / 1000 - seconds) / 60));
+  return minutes <= 1 ? 'Latest: just now' : minutes < 120 ? `Latest: ${minutes} minutes ago` : `Latest: ${when(seconds)}`;
+}
+function healthCard(item) {
+  const box = elt('div', null, 'health');
+  const title = elt('div', null, 'health-title');
+  title.append(elt('span', item.source));
+  const limit = item.source === 'NWS' || currentStatus.forecast_providers.includes(item.source)
+    ? 8 * 3600 : item.source === 'Rainfall history' ? 3600 : 1200;
+  const stale = item.last_success_at != null && Date.now() / 1000 - item.last_success_at > limit;
+  const state = item.last_error ? 'UPDATE FAILED' : item.last_success_at == null ? 'WAITING FOR FIRST UPDATE' : stale ? 'NO RECENT UPDATE' : 'LAST UPDATE OK';
+  title.append(elt('span', state, 'health-state' + (item.last_error ? ' error' : item.last_success_at == null ? ' pending' : stale ? ' stale' : '')));
+  box.append(title, elt('div', `Last received: ${when(item.last_success_at)}`, 'health-time'));
+  if (item.last_error) box.append(elt('div', 'We couldn’t get the latest update.', 'health-error'));
+  return box;
+}
+async function json(path) {
+  const response = await fetch(`${path}?t=${Date.now()}`, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return await response.json();
+}
+async function loadStatus() {
+  const request = ++statusRequest;
+  let s;
+  try {
+    s = await json('./data/status.json');
+  } catch (error) {
+    if (request !== statusRequest) return;
+    statusError = true;
+    byId('status-label').textContent = 'Couldn’t check for updates';
+    if (areaView) return renderOutlook();
+    if (!currentStatus) {
+      const option = elt('option', 'Forecast updates unavailable');
+      option.value = '';
+      byId('source').replaceChildren(option);
+      byId('source').disabled = true;
+    }
+    drawChart();
+    renderAlmanac();
+    return;
+  }
+  if (request !== statusRequest) return;
+  statusError = false;
+  if (areaView) {
+    currentStatus = s?.scope === 'area' ? s : null;
+    byId('last-seen').textContent = currentStatus ? 'Updated ' + when(s.published_at) + ' MT' : '';
+    return renderOutlook();
+  }
+  currentStatus = s;
+  byId('site-name').textContent = s.site;
+  const o = s.latest || {};
+  byId('current-temp').textContent = value(o.temperature_f);
+  byId('current-humidity').textContent = value(o.humidity_pct, 0);
+  byId('current-wind').textContent = value(o.wind_mph);
+  byId('current-rain').textContent = value(o.rain_daily_in, 2);
+  byId('rain-period').textContent = o.rain_daily_in == null ? 'Daily total unavailable' : 'Station day total';
+  byId('rain-rate').textContent = o.rain_rate_in_hr == null ? 'Reported rate unavailable' : `Reported rate: ${value(o.rain_rate_in_hr, 2)} in/hr`;
+  byId('obs-count').textContent = Number(s.counts.observations).toLocaleString();
+  byId('snapshot-count').textContent = `${Number(s.counts.forecasts).toLocaleString()} hourly forecast entries saved`;
+  byId('last-seen').textContent = isoAge(o.observed_at);
+  const failed = s.sources.some(item => item.last_error);
+  byId('status-label').textContent = s.mode === 'demo' ? 'DEMO READINGS' : failed ? 'Check station updates' :
+    o.observed_at ? (isFresh(o.observed_at, Date.now()/1000) ? 'Station updated recently' : 'No recent station reading') : 'Waiting for our first reading';
+  byId('demo-banner').hidden = s.mode !== 'demo';
+  const health = byId('source-health');
+  health.replaceChildren();
+  if (!s.sources.length) health.append(elt('p', 'We’re waiting for the first station and forecast updates.', 'subtle'));
+  s.sources.forEach(item => health.append(healthCard(item)));
+  if (!s.configured.station && s.mode !== 'demo') health.prepend(elt('p', 'Our station connection hasn’t been set up yet.', 'health-error'));
+  if (!s.configured.coordinates && s.mode !== 'demo') health.prepend(elt('p', 'The forecast location hasn’t been set up yet.', 'health-error'));
+  updateSources();
+  renderSnapshot();
+  renderAlmanac();
+  if (currentData) renderLeaderboard();
+  drawChart();
+}
+function renderLocalPredictions() {
+  const experiment = currentStatus?.local_predictions;
+  const metric = byId('local-metric').value || 'temperature_f';
+  const mode = byId('local-evaluation').value || 'recorded';
+  const horizon = byId('local-horizon').value || '0-1';
+  const unit = {temperature_f: '°F', humidity_pct: '%', wind_mph: 'mph'}[metric];
+  const errorUnit = metric === 'humidity_pct' ? 'percentage points' : unit;
+  const adaptive = Boolean(experiment?.adaptive_enabled);
+  const methodLabels = {local: 'Fixed blend', nws: 'NWS', persistence: 'Latest reading'};
+  byId('local-forecast-label').textContent = adaptive ? 'ADAPTIVE FORECAST' : 'LOCAL BLEND';
+  byId('local-unit').textContent = `(${unit})`;
+  byId('local-mae-unit').textContent = `(${errorUnit})`;
+  const outlook = byId('local-outlook');
+  outlook.replaceChildren();
+  const fresh = isFresh(experiment?.last_issued_at,Date.now()/1000);
+  const future = fresh ? (experiment?.future?.[metric] || []).filter(p => p.valid_at > Date.now() / 1000) : [];
+  for (const prediction of future) {
+    const row = elt('tr');
+    row.append(elt('td', when(prediction.valid_at)));
+    const predictionCell = elt('td', value(adaptive ? prediction.adaptive : prediction.local));
+    if (adaptive) predictionCell.append(elt('div', methodLabels[prediction.selected_method] || '', 'method-choice'));
+    row.append(predictionCell, elt('td', value(prediction.nws)), elt('td', value(prediction.persistence)));
+    outlook.append(row);
+  }
+  byId('local-issued').textContent = future.length
+    ? `${adaptive ? 'Adaptive forecast' : 'Experiment v1'} · Saved ${when(experiment.last_issued_at)}. All predictions use inputs available at that time.`
+    : 'Waiting for fresh station readings and NWS forecasts for this measurement. Predictions pause when either input is too old.';
+  if (statusError) byId('local-issued').textContent += ' We couldn’t refresh these results; showing the last loaded data.';
+  const learning = experiment?.learning;
+  byId('local-learning-note').textContent = adaptive && learning
+    ? `Methods are re-scored as new readings arrive, using the last ${learning.window_days} days. Each measurement and range needs ${learning.min_hours} matched hours spanning at least ${learning.min_span_days} days; NWS is used while learning. Older errors leave the learning window automatically.` : '';
+  const choice = fresh ? experiment?.selection?.[metric]?.[horizon] : null;
+  byId('local-selection-note').textContent = !adaptive ? '' : !choice
+    ? 'The next method choice will appear with a fresh prediction for this range.'
+    : choice.basis === 'fallback'
+      ? `Next predictions in this range use NWS while learning: ${choice.matched_hours} matched hours spanning ${value(choice.span_days, 1)} days are available.`
+      : `Next predictions in this range use ${choice.label}, with the lowest recent average miss (${value(choice.mae, 2)} ${errorUnit}) on ${choice.matched_hours} training hours. ${choice.saved_hours} hours use saved forecasts; ${choice.matched_hours - choice.saved_hours} use archived candidate replay. This is training evidence, not the adaptive forecast’s future accuracy.`;
+  if (!future.length) {
+    const row = elt('tr'), cell = elt('td', 'No current experimental predictions.');
+    cell.setAttribute('colspan', '4'); row.append(cell); outlook.append(row);
+  }
+  byId('local-evaluation-note').textContent = mode === 'replay'
+    ? 'HISTORICAL REPLAY — candidate forecasts reconstructed later from archived inputs available at each simulated prediction time. These are not forecasts saved at the time. Adaptive choices are never applied retrospectively to this replay.'
+    : 'SAVED IN ADVANCE — the adaptive forecast, its method choice, and all benchmarks are frozen before their target hour. Only predictions saved by this adaptive version count here.';
+  const score = experiment?.accuracy?.[mode]?.[metric]?.[horizon];
+  const hours = score?.matched_hours || 0;
+  const methods = score?.methods || [
+    ...(adaptive && mode === 'recorded' ? [{label: 'Adaptive forecast · experimental', mae: null}] : []),
+    {label: 'Local blend · experimental', mae: null}, {label: 'NWS', mae: null},
+    {label: 'Latest station reading', mae: null},
+  ];
+  const body = byId('local-accuracy');
+  body.replaceChildren();
+  for (const method of methods) {
+    const row = elt('tr');
+    row.append(elt('td', method.label), elt('td', value(method.mae, 2)), elt('td', hours));
+    body.append(row);
+  }
+  byId('local-score-note').textContent = !hours
+    ? mode === 'replay' ? 'No complete archived input and observation matches for this range.'
+      : 'No completed, matching hours yet. Saved results start with this version; older readings do not count as adaptive predictions saved in advance.'
+    : `${hours} shared ${hours === 1 ? 'hour' : 'hours'}${hours < (experiment?.min_samples || 12) ? ' · Provisional: fewer than 12 matching hours.' : '.'} A short record can change quickly; a lower error here does not establish skill in other seasons or storms.`;
+}
+function renderSnapshot() {
+  const grid = byId('snapshot-values');
+  grid.replaceChildren();
+  const metric = byId('snapshot-metric').value || 'temperature_f';
+  const snapshot = currentStatus?.snapshot?.[metric];
+  if (!currentStatus || !snapshot || snapshot.observed_at == null || snapshot.station == null) {
+    byId('snapshot-time').textContent = currentStatus ? 'We’re waiting for a station reading for this measurement.' : 'Loading the latest comparison…';
+    return;
+  }
+  const unit = {temperature_f: '°F', humidity_pct: '%', wind_mph: 'mph', rain_in: 'in'}[metric];
+  const digits = metric === 'rain_in' ? 3 : metric === 'humidity_pct' ? 0 : 1;
+  const offset = snapshot.forecast_at == null ? null : Math.round(Math.abs(snapshot.forecast_at - snapshot.observed_at) / 60);
+  const timing = offset ? ` (${offset} ${offset === 1 ? 'minute' : 'minutes'} ${snapshot.forecast_at > snapshot.observed_at ? 'after' : 'before'} the reading)` : '';
+  byId('snapshot-time').textContent = `${metric === 'rain_in' ? 'Station hour ending' : 'Station reading'} ${when(snapshot.observed_at)}${snapshot.forecast_at == null ? ' · No forecast hour is close enough to match.' : ` · Forecast for ${when(snapshot.forecast_at)}${timing}`}`;
+  const station = elt('div', null, 'snapshot-item');
+  station.append(elt('span', 'Our station', 'subtle'), elt('strong', `${value(snapshot.station, digits)} ${unit}`));
+  grid.append(station);
+  currentStatus.forecast_providers.forEach(provider => {
+    const box = elt('div', null, 'snapshot-item');
+    const forecast = snapshot.providers?.[provider];
+    box.append(elt('span', provider, 'subtle'));
+    if (forecast && Number.isFinite(forecast.value)) {
+      const difference = forecast.value - snapshot.station;
+      box.append(elt('strong', `${value(forecast.value, digits)} ${unit}`),
+        elt('div', `${difference >= 0 ? '+' : ''}${value(difference, digits)} ${unit} from station · saved ${when(forecast.issued_at)}`, 'subtle'));
+    } else {
+      box.append(elt('strong', '—'), elt('div', metric === 'rain_in' && provider === 'NWS' ? 'No rainfall amounts' : 'No matching forecast', 'subtle'));
+    }
+    grid.append(box);
+  });
+}
+function sourceHealth(provider) {
+  return currentStatus?.sources.find(item => item.source === provider) || {};
+}
+function sourceResult(provider) {
+  return currentData?.providers.find(item => item.provider === provider);
+}
+function sourceState(provider) {
+  const health = sourceHealth(provider);
+  if (currentData?.unsupported_providers?.includes(provider)) return 'No rainfall amounts';
+  if (health.last_error) return 'Update failed';
+  const result = sourceResult(provider);
+  if (result?.rank != null) return 'Ready to compare';
+  if (result && result.available_hours >= currentData.min_samples) return 'Separate comparison';
+  return health.last_success_at != null ? 'Saving forecasts' : 'Waiting for first update';
+}
+function updateSources() {
+  // Configuration owns availability; historical scoring never adds or removes a source.
+  if (!currentStatus) return;
+  const available = currentStatus.forecast_providers;
+  if (!available.includes(selectedSource)) selectedSource = available[0] || '';
+  const select = byId('source');
+  select.replaceChildren();
+  if (!available.length) {
+    const option = elt('option', 'No forecasts set up yet');
+    option.value = '';
+    select.append(option);
+  }
+  available.forEach(provider => {
+    const option = elt('option', `${provider} · ${sourceState(provider)}`);
+    option.value = provider;
+    select.append(option);
+  });
+  select.disabled = !available.length;
+  select.value = selectedSource;
+}
+async function loadComparison() {
+  const request = ++comparisonRequest;
+  currentData = null;
+  comparisonLoading = true;
+  comparisonError = '';
+  byId('match-count').textContent = 'Loading the comparisons…';
+  byId('mae-unit').textContent = '';
+  byId('leaderboard').replaceChildren();
+  byId('leaderboard-note').textContent = '';
+  const rainfall = byId('metric').value === 'rain_in';
+  byId('measurement-note').hidden = !rainfall;
+  byId('measurement-note').textContent = rainfall
+    ? rainfallMethodMessage : '';
+  byId('station-legend').textContent = rainfall ? 'Our station (hourly estimate)' : 'Our station';
+  byId('chart').setAttribute('aria-label', rainfall ? 'Estimated hourly station rainfall compared with the saved forecast, in inches' : 'Our station readings compared with the saved forecast');
+  updateSources();
+  drawChart();
+  const query = new URLSearchParams(Object.fromEntries(controls.map(id => [id, byId(id).value])));
+  let data;
+  try {
+    data = await json('./data/comparisons/' + query.get('metric') + '-' + query.get('horizon') + '-' + query.get('days') + '.json');
+  } catch (error) {
+    if (request !== comparisonRequest) return;
+    currentData = null;
+    comparisonLoading = false;
+    comparisonError = 'We couldn’t load the comparisons. Please try again later.';
+    byId('leaderboard').replaceChildren();
+    byId('match-count').textContent = 'Comparison unavailable';
+    byId('mae-unit').textContent = '';
+    byId('leaderboard-note').textContent = comparisonError;
+    updateSources();
+    drawChart();
+    return;
+  }
+  if (request !== comparisonRequest) return;
+  currentData = data;
+  comparisonLoading = false;
+  if (data.metric === 'rain_in' && Number.isInteger(data.observation_hours)) {
+    byId('measurement-note').textContent = `${rainfallMethodMessage} ${data.observation_hours} station ${data.observation_hours === 1 ? 'hour has' : 'hours have'} usable rain totals in this period.`;
+  }
+  byId('match-count').textContent = data.is_comparable ? `${data.matched_hours} hours compared` : 'Waiting for more matching hours';
+  byId('mae-unit').textContent = `(${data.unit})`;
+  renderLeaderboard();
+  byId('leaderboard-note').textContent = data.is_comparable
+    ? `Based on ${data.matched_hours} of the same station hours. Short histories can change quickly.`
+    : `Rankings need at least ${data.min_samples} matching hours from two different forecast sources. Each forecast is saved ahead of time, then checked against our station.`;
+  byId('leaderboard-note').textContent += ' Best Match can use HRRR here, so we don’t rank those two against each other.';
+  if (data.metric === 'rain_in' && data.is_comparable && data.wet_hours === 0) {
+    byId('leaderboard-note').textContent += ' Only dry hours have been compared so far; this doesn’t show how the forecasts handle rain.';
+  }
+  updateSources();
+  drawChart();
+}
+function renderLeaderboard() {
+  const data = currentData;
+  if (!data) return;
+  const body = byId('leaderboard');
+  const detail = byId('leaderboard-detail');
+  body.replaceChildren();
+  detail.replaceChildren();
+  const available = currentStatus?.forecast_providers;
+  const results = data.providers.filter(row => !available || available.includes(row.provider));
+  const names = [...(available || []), ...results.map(row => row.provider)];
+  const unique = [...new Set(names)];
+  const ordered = [...results.map(row => row.provider), ...unique.filter(name => !results.some(row => row.provider === name))];
+  if (!ordered.length) {
+    const row = elt('tr');
+    const td = elt('td', `We’re building up some weather history. Rankings need at least ${data.min_samples} of the same hours to compare.`);
+    td.colSpan = 4;
+    row.append(td);
+    body.append(row);
+  }
+  ordered.forEach(provider => {
+    const result = data.providers.find(row => row.provider === provider) || {provider, rank: null, mae: null, bias: null, rmse: null, sample_count: 0, available_hours: 0};
+    const row = elt('tr');
+    if (result.rank === 1) row.className = 'winner';
+    const digits = data.metric === 'rain_in' ? 3 : 2;
+    const hours = result.sample_count || (data.unsupported_providers?.includes(provider) ? 'No rainfall amounts' :
+      sourceHealth(provider).last_error ? 'Update failed' : result.available_hours ? `${result.available_hours} matched · not ranked` : 'Waiting for matches');
+    const values = [result.rank || '—', result.provider, result.mae == null ? '—' : value(result.mae, digits), hours];
+    values.forEach((entry, i) => {
+      const cell = elt('td', entry);
+      if (i === 0) cell.className = result.rank ? 'rank' : 'neutral';
+      row.append(cell);
+    });
+    body.append(row);
+    const extra = elt('tr');
+    [result.provider, result.bias == null ? '—' : (result.bias >= 0 ? '+' : '') + value(result.bias, digits),
+      result.rmse == null ? '—' : value(result.rmse, digits)].forEach(entry => extra.append(elt('td', entry)));
+    detail.append(extra);
+  });
+}
+function svg(tag, attrs, content) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, String(v)));
+  if (content != null) e.textContent = content;
+  return e;
+}
+function drawChart() {
+  const chart = byId('chart');
+  chart.replaceChildren();
+  const empty = byId('empty-chart');
+  const note = byId('provider-note');
+  empty.hidden = false;
+  note.textContent = '';
+  note.className = 'note provider-note';
+  if (!currentStatus) {
+    empty.textContent = statusError ? 'We couldn’t check the forecast updates. Please try again later.' : 'Loading the forecasts…';
+    return;
+  }
+  if (!selectedSource) {
+    empty.textContent = 'No forecasts are set up yet. We’ll start saving them once a source is connected.';
+    return;
+  }
+  const health = sourceHealth(selectedSource);
+  const state = sourceState(selectedSource);
+  note.textContent = state + '.';
+  if (health.last_error) {
+    note.textContent = 'We couldn’t get the latest forecast. Any earlier forecasts are still saved.';
+    note.className += ' health-error';
+  }
+  if (comparisonLoading) {
+    empty.textContent = 'Loading the weather history…';
+    return;
+  }
+  if (comparisonError) {
+    empty.textContent = 'We couldn’t load the weather history. Please try again later.';
+    return;
+  }
+  if (currentData?.unsupported_providers?.includes(selectedSource)) {
+    note.textContent = 'This forecast feed doesn’t include rainfall amounts.';
+    empty.textContent = 'Choose another forecast to compare rainfall. You can still use this source for temperature, humidity and wind.';
+    return;
+  }
+  const rainfall = currentData?.metric === 'rain_in';
+  const rainHistoryError = rainfall && sourceHealth('Rainfall history').last_error;
+  if (rainHistoryError) {
+    note.textContent += ' We couldn’t update the station’s rain history. Any earlier complete hours are kept.';
+    note.className += ' health-error';
+  }
+  const result = sourceResult(selectedSource);
+  const qualified = result?.rank != null;
+  const points = qualified
+    ? (currentData?.chart || []).filter(p => p.forecasts[selectedSource] != null && p.actual != null)
+      .map(p => ({valid_at: p.valid_at, actual: p.actual, forecast: p.forecasts[selectedSource]}))
+    : (currentData?.provisional?.[selectedSource] || []).filter(p => p.forecast != null && p.actual != null);
+  if (!points.length) {
+    empty.textContent = health.last_error
+      ? 'We couldn’t get this forecast’s latest update. A comparison will appear when updates resume and we have station readings for the same hours.'
+      : state === 'Waiting for first update'
+        ? 'We’re still waiting for this source’s first forecast.'
+        : rainfall
+          ? ['incomplete_history', 'hour_boundaries_unavailable'].includes(currentData.observation_status)
+              ? 'The rain readings don’t establish a total for these hours yet. Rain near an hour boundary or missing readings can leave a gap. Daily rainfall and the reported rate, when available, are shown above.'
+              : 'We’re saving hourly rain forecasts. Comparisons will appear after those hours pass and the station has a complete rain history.'
+          : collectingMessage;
+    return;
+  }
+  empty.hidden = true;
+  if (qualified) {
+    note.textContent += ' Compared using the same station hours.';
+  } else if (result?.available_hours >= currentData.min_samples) {
+    const overlap = (selectedSource === 'Open-Meteo Best Match' && sourceResult('NOAA HRRR')?.rank != null) ||
+      (selectedSource === 'NOAA HRRR' && sourceResult('Open-Meteo Best Match')?.rank != null);
+    note.textContent += ' Showing the latest ' + points.length + ' of ' + result.available_hours + ' matched hours. ';
+    if (overlap) note.textContent += 'Best Match can use HRRR here, so only one appears in the rankings.';
+    else if (currentData.is_comparable) note.textContent += 'This source is outside the group ranked on shared hours.';
+    else note.textContent += 'A ranking needs at least ' + currentData.min_samples + ' shared hours from two eligible sources.';
+  } else {
+    note.textContent += ` Early results (provisional): ${points.length} matched ${points.length === 1 ? 'hour' : 'hours'}. Rankings need at least ${currentData.min_samples} of the same hours from two different forecast sources.`;
+  }
+  const W = 960, H = 300, left = 54, right = 16, top = 20, bottom = 42;
+  const all = points.flatMap(p => [p.actual, p.forecast]);
+  let min = Math.min(...all), max = Math.max(...all);
+  const pad = Math.max((max - min) * 0.18, rainfall ? 0.01 : currentData.metric === 'humidity_pct' ? 5 : 2);
+  min = rainfall ? Math.max(0, min - pad) : min - pad; max += pad;
+  const start = points[0].valid_at, end = points[points.length - 1].valid_at;
+  const x = p => start === end ? (left + W - right) / 2 : left + (p.valid_at - start) / (end - start) * (W - left - right);
+  const y = v => top + (max - v) / (max - min) * (H - top - bottom);
+  for (let i = 0; i <= 4; i++) {
+    const py = top + i * (H - top - bottom) / 4;
+    chart.append(svg('line', {x1:left,y1:py,x2:W-right,y2:py,stroke:'#d3cdbb','stroke-width':1}));
+    chart.append(svg('text', {x:left-12,y:py+4,fill:'#486064','font-size':12,'text-anchor':'end'}, (max-(max-min)*i/4).toFixed(rainfall ? 3 : 1)));
+  }
+  const path = accessor => points.map((p,i) => (i && p.valid_at - points[i-1].valid_at <= 3600 ? 'L' : 'M')+x(p).toFixed(1)+','+y(accessor(p)).toFixed(1)).join(' ');
+  if (points.length > 1) {
+    chart.append(svg('path', {d:path(p => p.actual),fill:'none',stroke:'#17645b','stroke-width':2.6,'stroke-linejoin':'round'}));
+    chart.append(svg('path', {d:path(p => p.forecast),fill:'none',stroke:'#99431d','stroke-width':2.4,'stroke-dasharray':'6 3','stroke-linejoin':'round'}));
+  }
+  points.forEach(p => {
+    chart.append(svg('circle', {cx:x(p),cy:y(p.actual),r:3,fill:'#17645b'}));
+    chart.append(svg('circle', {cx:x(p),cy:y(p.forecast),r:3,fill:'#99431d'}));
+  });
+  [...new Set([0, Math.floor((points.length-1)/2), points.length-1])].forEach(i => {
+    chart.append(svg('text', {x:x(points[i]), y:H-12,fill:'#486064','font-size':12,'text-anchor':i===0?'start':i===points.length-1?'end':'middle'}, when(points[i].valid_at)));
+  });
+}
+async function refresh() {
+  if (areaView) return loadStatus();
+  await Promise.all([loadStatus(), loadComparison()]);
+}
+if (!areaView) {
+  byId('switch-time').hidden = false;
+  byId('forecast-name').textContent = 'local';
+  controls.forEach(id => byId(id).addEventListener('change', () => {
+    if (id === 'metric') { byId('snapshot-metric').value = byId('metric').value; renderSnapshot(); }
+    return loadComparison();
+  }));
+  byId('snapshot-metric').addEventListener('change', () => {
+    byId('metric').value = byId('snapshot-metric').value;
+    renderSnapshot();
+    return loadComparison();
+  });
+  byId('source').addEventListener('change', e => { selectedSource = e.target.value; drawChart(); });
+  ['local-metric', 'local-evaluation', 'local-horizon'].forEach(id => byId(id).addEventListener('change', renderLocalPredictions));
+}
+
+// Mountain time, including daylight saving transitions.
+const zone = 'America/Denver';
+const calendar = new Intl.DateTimeFormat('en-US', {
+  timeZone: zone,
+  month: 'numeric',
+  day: 'numeric',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+function mountainParts(at) {
+  const parts = Object.fromEntries(calendar.formatToParts(at * 1000).map((p) => [p.type, Number(p.value)]));
+  return {
+    date: [parts.year, parts.month, parts.day].join('-'),
+    month: parts.month,
+    hour: parts.hour + parts.minute / 60,
+  };
+}
+const clockText = (at) =>
+  new Date(at * 1000).toLocaleTimeString('en-US', {
+    timeZone: zone,
+    hour: 'numeric',
+    minute: at % 3600 ? '2-digit' : undefined,
+  });
+const dateText = (at) =>
+  new Date(at * 1000).toLocaleDateString('en-US', {
+    timeZone: zone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+const rounded = (n) => (Number.isFinite(n) ? Number(n.toFixed(1)) : '—');
+const outlookLifetime = 1200;
+const isFresh = (at, now) => Number.isFinite(at) && at <= now + 180 && now - at <= outlookLifetime;
+function observation(row) {
+  return {
+    at: row.observed_at,
+    t: row.temperature_f,
+    h: row.humidity_pct,
+    w: row.wind_mph,
+    rain: row.rain_rate_in_hr,
+    recovered: row.recovered === true,
+  };
+}
+function forecastHours(status, now) {
+  if (areaView) {
+    const hours = [];
+    for (const row of status?.hours || []) {
+      if (row.at <= now || row.at > now + 21600) continue;
+      const model = row.model?.expires > now ? row.model : null;
+      const nws = row.nws?.expires > now ? row.nws : null;
+      if (!model && !nws) continue;
+      const main = model || nws;
+      hours.push({
+        at: row.at, forecast: true, model: model ? 'Open-Meteo' : 'NWS',
+        t: main.temperature_f, w: main.wind_mph, h: main.humidity_pct,
+        nt: model ? nws?.temperature_f : null, nw: model ? nws?.wind_mph : null,
+        outing: status.outings?.find(o => o.start === row.at && o.expires > now),
+      });
+    }
+    return hours;
+  }
+  const model = status?.local_predictions;
+  if (!model?.adaptive_enabled || !isFresh(model.last_issued_at, now)) return [];
+  // Match by timestamp. Missing humidity must never shift wind to another hour.
+  const hours = new Map();
+  for (const [metric, name] of Object.entries({ temperature_f: 't', wind_mph: 'w', humidity_pct: 'h' })) {
+    for (const row of model.future?.[metric] || []) {
+      if (
+        row.issued_at !== model.last_issued_at ||
+        row.valid_at <= Math.max(now, row.issued_at) ||
+        row.valid_at > row.issued_at + 21600
+      )
+        continue;
+      if (!hours.has(row.valid_at)) hours.set(row.valid_at, { at: row.valid_at, forecast: true });
+      const point = hours.get(row.valid_at);
+      point[name] = row.adaptive;
+      point['n' + name] = row.nws;
+      if (name === 't') point.tempMethod = row.selected_method;
+      if (name === 'w') point.windMethod = row.selected_method;
+    }
+  }
+  for (const row of status.outings || []) {
+    if (hours.has(row.start) && row.expires >= now) hours.get(row.start).outing = row;
+  }
+  return [...hours.values()].sort((a, b) => a.at - b.at);
+}
+function fullReport(row, field) {
+  const report = row?.[field];
+  return row?.expected > 0 && report?.count === row.expected &&
+    Number.isFinite(report.max) && report.max >= 0;
+}
+function outingIssue(row, gustLimit, dry) {
+  if (Number.isFinite(gustLimit)) {
+    if (!fullReport(row, 'gust_mph')) return 'Gust forecasts are incomplete.';
+    if (rounded(row.gust_mph.max) >= gustLimit) return 'Gusts reach your limit or higher.';
+  }
+  if (dry) {
+    if (!fullReport(row, 'rain_in') || !fullReport(row, 'precip_in'))
+      return 'Precipitation forecasts are incomplete.';
+    if (row.rain_in.max || row.precip_in.max) return 'At least one model expects precipitation.';
+  }
+  return '';
+}
+function hourOutlook(p) {
+  const row = p.outing;
+  if (!row) return '';
+  const parts = [];
+  if (fullReport(row, 'gust_mph')) parts.push('peak gust forecast ' + rounded(row.gust_mph.max) + ' mph');
+  if (fullReport(row, 'precip_in') && fullReport(row, 'rain_in')) {
+    const amount = Math.max(row.precip_in.max, row.rain_in.max);
+    parts.push(amount ? 'up to ' + (amount < 0.001 ? '<0.001' : value(amount, 3)) + ' in of precipitation'
+      : 'no precipitation forecast');
+  }
+  return parts.length ? clockText(p.at) + ' to ' + clockText(p.at + 3600) + ' · ' + parts.join(' · ') : '';
+}
+function matchingHours(hours, minTemp, maxWind, gustLimit, dry) {
+  const complete = hours.filter((p) => [p.t, p.w, p.nt, p.nw].every(Number.isFinite));
+  // Compare the tenths shown on the timeline, including at a threshold.
+  const meets = (temp, wind) => rounded(temp) >= minTemp && rounded(wind) < maxWind;
+  const candidates = complete.filter((p) => meets(p.t, p.w) && meets(p.nt, p.nw));
+  const issue = (p) => outingIssue(p.outing, gustLimit, dry);
+  return {
+    complete,
+    matches: candidates.filter((p) => !issue(p)),
+    blocked: candidates.find(issue),
+    split: complete.find((p) => meets(p.t, p.w) !== meets(p.nt, p.nw)),
+  };
+}
+function historyHours(history, latest) {
+  if (!latest.at) return [];
+  const hours = [];
+  for (let i = 6; i > 0; i--) {
+    const at = latest.at - i * 3600;
+    const near = history
+      .filter((p) => Math.abs(p.at - at) <= 720)
+      .sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0];
+    hours.push(near || { at, missing: true });
+  }
+  return hours;
+}
+let upcoming = [],
+  earlier = [],
+  points = [],
+  position = 0,
+  lookingBack = false;
+let days = new Map(),
+  selectedDay = null,
+  chosenSample = null;
+function forecastNote(p) {
+  const temp = Number.isFinite(p.nt) ? 'NWS expects ' + rounded(p.nt) + '°F' : '';
+  const wind = Number.isFinite(p.nw) ? (temp ? '' : 'NWS expects ') + rounded(p.nw) + ' mph wind' : '';
+  return (
+    [temp, wind].filter(Boolean).join(' and ') +
+    (temp || wind ? '. ' : '') +
+    (p.windMethod === 'persistence'
+      ? 'The local wind estimate holds the last reading steady.'
+      : 'Local predictions are experimental.')
+  );
+}
+function describe(p) {
+  if (areaView) {
+    if (!p.at) return ['Waiting for a fresh forecast.', 'Check back shortly for the next available hour.'];
+    const last = upcoming.filter(q => q.model === p.model && Number.isFinite(q.t)).at(-1);
+    const delta = Number.isFinite(p.t) && last ? rounded(last.t - p.t) : 0;
+    const title = Math.abs(delta) >= 1
+      ? Math.abs(delta) + '°F ' + (delta > 0 ? 'warmer' : 'cooler') + ' by ' + clockText(last.at) + '.'
+      : Number.isFinite(p.t) && p.t <= 32 ? 'At or below freezing.'
+      : p.w >= 15 ? 'A breezy stretch.' : 'The outlook for ' + clockText(p.at) + '.';
+    const note = [Number.isFinite(p.nt) ? rounded(p.nt) + '°F' : '',
+      Number.isFinite(p.nw) ? rounded(p.nw) + ' mph winds' : ''].filter(Boolean);
+    return [title, note.length ? 'For the same hour, NWS forecasts ' + note.join(' and ') + '.'
+      : 'Only one forecast is available for this hour.'];
+  }
+  if (p.missing) return ['A gap in the record.', 'No nearby station reading was saved for this hour.'];
+  if (p.forecast) {
+    let title = 'The local outlook.';
+    if (Math.abs(p.w - p.nw) >= 5) title = 'The wind is uncertain.';
+    else if (Math.abs(p.t - p.nt) >= 4) title = 'The temperature is uncertain.';
+    else if (Number.isFinite(p.t)) {
+      const station = currentStatus?.latest?.temperature_f;
+      const diff = Number.isFinite(station) ? p.t - station : NaN;
+      title =
+        p.t <= 32
+          ? 'At or below freezing.'
+          : Math.abs(diff) < 1
+            ? 'Holding fairly steady.'
+            : Number.isFinite(diff)
+              ? rounded(Math.abs(diff)) +
+                '°F ' +
+                (diff > 0 ? 'warmer' : 'cooler') +
+                ' than the station reading.'
+              : 'The local outlook.';
+    }
+    return [title, forecastNote(p)];
+  }
+  if (!p.at) return ['Waiting for our station.', 'The weather will appear with the next reading.'];
+  if (position < points.length - 1 && lookingBack)
+    return [
+      p.recovered ? 'From the station archive.' : 'Earlier at the station.',
+      'Measured ' + when(p.at) + '. Explore the journal below for other days.',
+    ];
+  if (!isFresh(p.at, Date.now() / 1000))
+    return [
+      'Last recorded conditions.',
+      'The station reading is from ' + when(p.at) + '. Check station health below.',
+    ];
+  const prev = earlier.at(-1),
+    change = Number.isFinite(prev?.t) && Number.isFinite(p.t) ? p.t - prev.t : null;
+  const trend =
+    change == null
+      ? ''
+      : Math.abs(change) < 0.1
+        ? 'Little change over the past hour.'
+        : 'About ' +
+          rounded(Math.abs(change)) +
+          '°F ' +
+          (change > 0 ? 'warmer' : 'cooler') +
+          ' than an hour ago.';
+  const title =
+    p.rain > 0
+      ? 'Rain at the station.'
+      : Math.abs(change) >= 1
+        ? change > 0
+          ? 'Warming up on the Front Range.'
+          : 'Cooling off on the Front Range.'
+        : 'At our weather station.';
+  const wind = upcoming.filter((q) => Math.abs(q.w - q.nw) >= 5)
+    .sort((a,b) => Math.abs(b.w-b.nw) - Math.abs(a.w-a.nw))[0];
+  const end = upcoming.filter((q) => Number.isFinite(q.t)).at(-1);
+  const ahead = wind
+    ? 'At ' +
+      clockText(wind.at) +
+      ', our forecast calls for ' +
+      rounded(wind.w) +
+      ' mph winds. NWS expects ' +
+      rounded(wind.nw) +
+      ' mph.'
+    : end
+      ? 'The local forecast puts us at ' + rounded(end.t) + '°F by ' + clockText(end.at) + '.'
+      : 'Waiting for a fresh local forecast.';
+  return [title, [trend, ahead].filter(Boolean).join(' ')];
+}
+function selectPoint(index) {
+  position = Math.max(0, Math.min(points.length - 1, index));
+  const p = points[position];
+  if (!p) return;
+  byId('scrub').value = position;
+  byId('scrub').setAttribute(
+    'aria-valuetext',
+    p.at ? when(p.at) + ' · ' + (p.missing ? 'No reading' : rounded(p.t) + '°F') : 'Waiting',
+  );
+  byId('prev').disabled = position === 0;
+  byId('next').disabled = position === points.length - 1;
+  Array.from(byId('stops').children).forEach(
+    (s, i) => (s.className = i === position ? 'stop active' : 'stop'),
+  );
+  byId('when').textContent = p.at
+    ? when(p.at) + ' · ' + (areaView ? p.model + ' forecast' : p.forecast ? 'Local forecast' : p.missing ? 'Gap' : 'Station')
+    : 'Mountain time';
+  byId('deg').textContent = rounded(p.t);
+  byId('wind').textContent = rounded(p.w) + ' mph wind';
+  byId('rh').textContent = value(p.h, 0) + '% humidity';
+  const [title, note] = describe(p);
+  byId('story').textContent = title;
+  byId('note').textContent = note;
+  byId('hour-outlook').textContent = hourOutlook(p);
+  scheduleLandscape();
+}
+function renderTrack(at) {
+  const latest = observation(currentStatus?.latest || {});
+  points = areaView ? (upcoming.length ? upcoming : [{}]) : lookingBack ? [...earlier, latest] : [latest, ...upcoming];
+  const n = points.length - 1;
+  byId('scrub').max = n;
+  byId('scrub').disabled = !n;
+  byId('switch-time').textContent = lookingBack ? 'See forecast' : 'Earlier readings';
+  byId('switch-time').disabled = !earlier.some((p) => !p.missing);
+  byId('hours').textContent = lookingBack ? 'The past six hours' : 'The next six hours';
+  byId('hint').textContent = areaView ? (n ? 'Slide to explore the forecast' : '') : lookingBack
+    ? 'Slide to explore station readings'
+    : n
+      ? 'Slide through the experimental forecast'
+      : 'Waiting for fresh predictions';
+  const stops = byId('stops');
+  stops.replaceChildren();
+  const temps = points.map((p) => p.t).filter(Number.isFinite);
+  const low = Math.min(...temps),
+    high = Math.max(...temps);
+  let path = '',
+    last = null;
+  points.forEach((p, i) => {
+    const x = n ? i / n : 0.5;
+    const valid = Number.isFinite(p.t);
+    const y = valid ? 39 + (37 * (high - p.t)) / Math.max(5, high - low) : 57;
+    const stop = elt('div', null, 'stop');
+    stop.setAttribute('aria-hidden', 'true');
+    stop.style.left = x * 100 + '%';
+    const temp = elt('span', valid ? rounded(p.t) + '°' : '—'),
+      dot = elt('i');
+    temp.style.top = dot.style.top = y + 'px';
+    if (!valid) dot.hidden = true;
+    stop.append(
+      temp,
+      dot,
+      elt(
+        'b',
+        p === latest
+          ? 'Station'
+          : !p.at ? '' : clockText(p.at)
+              .replace(/ (AM|PM)/, '$1')
+              .toLowerCase(),
+      ),
+    );
+    stops.append(stop);
+    if (valid) path += (last && p.at - last.at <= 5100 ? ' L' : ' M') + 600 * x + ' ' + y;
+    last = valid ? p : null;
+  });
+  byId('thread').setAttribute('d', path);
+  const pick = points.findIndex((p) => p.at === at);
+  selectPoint(pick >= 0 ? pick : lookingBack ? n : 0);
+}
+const presets = { walk: ['50°F', '15 mph'], ride: ['45°F', '10 mph'], garden: ['40°F', '20 mph'] };
+function loadActivity() {
+  const key = byId('activity').value;
+  let pair = presets[key] || presets.walk;
+  try {
+    const saved = JSON.parse(localStorage.getItem('barefoot-' + key));
+    if (
+      Array.isArray(saved) &&
+      (saved.length === 2 || (saved.length === 4 && typeof saved[3] === 'boolean')) &&
+      saved.slice(0, 3).every((v, i) => Array.from(byId(['temp', 'limit', 'gust'][i]).options).some((o) => o.value === v))
+    )
+      pair = saved;
+  } catch {}
+  [byId('temp').value, byId('limit').value] = pair;
+  byId('gust').value = pair[2] || '';
+  byId('dry').checked = pair[3] || false;
+  renderPlan();
+}
+function renderPlan() {
+  const min = parseInt(byId('temp').value),
+    limit = parseInt(byId('limit').value);
+  const available = statusError ? [] : forecastHours(currentStatus, Date.now() / 1000);
+  const gust = parseInt(byId('gust').value), dry = byId('dry').checked;
+  const { complete, matches, split, blocked } = matchingHours(available, min, limit, gust, dry);
+  byId('outlook').textContent = '';
+  const link = byId('compare');
+  link.hidden = !complete.length;
+  if (!complete.length) {
+    byId('fit').textContent = 'Waiting for fresh forecasts.';
+    byId('reason').textContent = 'We need temperature and wind from both forecasts for the same hour.';
+    return;
+  }
+  const today = mountainParts(Date.now() / 1000).date;
+  const mark = (p) => clockText(p.at) + (mountainParts(p.at).date !== today ? ' tomorrow' : '');
+  // Only summarize runs of consecutive matching hours. Never bridge a gap.
+  const groups = [];
+  for (const p of matches) {
+    const group = groups.at(-1);
+    if (group && p.at === group.at(-1).at + 3600 &&
+        mountainParts(p.at).date === mountainParts(group[0].at).date) group.push(p);
+    else groups.push([p]);
+  }
+  const labels = groups.map(group => group.length === 1 ? mark(group[0]) :
+    clockText(group[0].at) + (group.length === 2 ? ' and ' : ' through ') + mark(group.at(-1)));
+  byId('fit').textContent = labels.length
+    ? new Intl.ListFormat('en-US').format(labels)
+    : 'No shared match in the available hours.';
+  const p = matches[0] || blocked || split || complete[0];
+  byId('outlook').textContent = hourOutlook(p);
+  const usesOnlyNws = hour => hour.tempMethod === 'nws' && hour.windMethod === 'nws';
+  const conditions = (hour) => {
+    if (usesOnlyNws(hour)) return 'The local forecast uses NWS for both temperature and wind here. Expect ' +
+      rounded(hour.t) + '°F and ' + rounded(hour.w) + ' mph.';
+    const note = hour.tempMethod === 'nws' ? ' The local temperature uses NWS.' :
+      hour.windMethod === 'nws' ? ' The local wind estimate uses NWS.' : '';
+    return (areaView ? 'Open-Meteo ' : 'Local forecast ') + rounded(hour.t) + '°F and ' + rounded(hour.w) +
+      ' mph. NWS ' + rounded(hour.nt) + '°F and ' + rounded(hour.nw) + ' mph.' + note;
+  };
+  const reasons = [];
+  if (matches.length) reasons.push((usesOnlyNws(p) ? 'Your limits fit at ' : 'Both fit at ') +
+    mark(p) + '. ' + conditions(p));
+  if (blocked) reasons.push('Why skip ' + mark(blocked) + '? ' + outingIssue(blocked.outing, gust, dry));
+  else if (split) reasons.push('Only one forecast fits the temperature and wind limits at ' +
+    mark(split) + '. ' + conditions(split));
+  if (!reasons.length) reasons.push('Outside your limits at ' + mark(p) + '. ' + conditions(p));
+  byId('reason').textContent = reasons.join(' ');
+  link.textContent = 'Explore ' + mark(p) + ' ↑';
+  link.onclick = () => {
+    const current = forecastHours(currentStatus, Date.now() / 1000).find(hour => hour.at === p.at);
+    if (statusError || !current || current.outing !== p.outing) {
+      renderOutlook();
+      return;
+    }
+    lookingBack = false;
+    renderTrack(p.at);
+    byId('scrub').focus({ preventScroll: true });
+    window.scrollTo({
+      top: 0,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    });
+  };
+}
+
+function journalDays(history) {
+  const result = new Map();
+  for (const p of history) {
+    const { date, hour } = mountainParts(p.at);
+    if (!result.has(date)) result.set(date, []);
+    result.get(date).push({ ...p, hour: Math.floor(hour) });
+  }
+  return result;
+}
+function showDay() {
+  const dates = [...days.keys()];
+  const day = selectedDay || dates.at(-1);
+  const rows = days.get(day) || [];
+  const index = dates.indexOf(day);
+  byId('older').disabled = index <= 0;
+  byId('newer').disabled = index < 0 || index === dates.length - 1;
+  byId('day').value = day || '';
+  byId('day').disabled = !rows.length;
+  const bars = byId('bars');
+  bars.replaceChildren();
+  const readings = rows.filter((p) => Number.isFinite(p.t));
+  const stamps = new Map(readings.map((p) => [p.hour, p]));
+  const recovered = rows.filter(p => p.recovered).length;
+  const missing = [];
+  for (let i = 1; i < rows.length; i++) {
+    const start = Math.floor(rows[i - 1].at / 900) + 1;
+    const end = Math.floor(rows[i].at / 900);
+    for (let slot = start; slot < end; slot++) missing.push(slot * 900);
+  }
+  const gapNote = missing.length === 1
+    ? 'No reading for the 15 minutes starting at ' + clockText(missing[0]) + '. '
+    : missing.length ? missing.length + ' missing quarter hours between readings. ' : '';
+  byId('coverage').textContent = rows.length
+    ? `${rows.length} ${rows.length === 1 ? 'reading' : 'readings'} · ${stamps.size} ${stamps.size === 1 ? 'hour' : 'hours'} with temperature. ` +
+      (recovered ? `${recovered} recovered from station history. ` : '') + gapNote +
+      'Select a bar for the last reading in that hour. Blank hours have no temperature reading.'
+    : '';
+  byId('sample').textContent = '';
+  if (!readings.length) {
+    byId('entry').textContent = 'No temperature readings available.';
+    return;
+  }
+  const high = readings.reduce((a, b) => (a.t > b.t ? a : b));
+  const low = readings.reduce((a, b) => (a.t < b.t ? a : b));
+  const windy = rows.filter(p => Number.isFinite(p.w)).sort((a,b) => b.w - a.w)[0];
+  const range = low.t === high.t ? `We recorded ${rounded(low.t)}°F.` :
+    `The lowest reading was ${rounded(low.t)}°F at ${clockText(low.at)} and the highest was ${rounded(high.t)}°F at ${clockText(high.at)}.`;
+  const windNote = windy && windy.w > 0 ? ` The strongest wind we measured was ${rounded(windy.w)} mph at ${clockText(windy.at)}.` : '';
+  byId('entry').textContent = range + windNote;
+  function inspect(p) {
+    chosenSample = p.at;
+    Array.from(bars.children).forEach((bar, i) => {
+      if (!bar.disabled) bar.setAttribute('aria-pressed', String(i === p.hour));
+    });
+    byId('sample').textContent =
+      clockText(p.at) +
+      ' · ' +
+      rounded(p.t) +
+      '°F · ' +
+      rounded(p.w) +
+      ' mph wind · ' +
+      value(p.h, 0) +
+      '% humidity' + (p.recovered ? ' · Recovered from station history' : '');
+  }
+  for (let i = 0; i < 24; i++) {
+    const p = stamps.get(i);
+    const bar = elt('button');
+    bar.disabled = !p;
+    if (p) {
+      bar.style.setProperty('--height', 15 + (80 * (p.t - low.t)) / Math.max(1, high.t - low.t) + '%');
+      bar.title = clockText(p.at) + ' · ' + rounded(p.t) + '°F' + (p.recovered ? ' · Recovered' : '');
+      bar.setAttribute('aria-label', bar.title);
+      bar.onclick = () => inspect(p);
+    } else bar.setAttribute('aria-label', 'No temperature reading');
+    bars.append(bar);
+  }
+  inspect([...stamps.values()].find((p) => p.at === chosenSample) || readings.at(-1));
+}
+let checkedHour = null, revealed = false;
+function renderCheck() {
+  const metric = byId('check-metric').value || 'temperature_f';
+  const range = byId('check-range').value || '0-1';
+  const rows = currentStatus?.local_predictions?.accuracy?.recorded?.[metric]?.[range]?.recent || [];
+  const select = byId('check-hour'), button = byId('reveal'), plot = byId('comparison-plot');
+  const row = rows.find(r => r.target === checkedHour) || rows[0];
+  if (row?.target !== checkedHour) {
+    revealed = false;
+    checkedHour = null;
+  }
+  select.replaceChildren();
+  for (const r of rows) {
+    const option = elt('option', when(r.target));
+    option.value = String(r.target);
+    select.append(option);
+  }
+  select.hidden = button.hidden = !row;
+  button.textContent = revealed ? 'Hide the reading' : 'Reveal the reading';
+  button.setAttribute('aria-expanded', String(revealed));
+  plot.replaceChildren();
+  if (!row) {
+    byId('check-caption').textContent = 'Waiting for a saved forecast and station reading in this range.';
+    return;
+  }
+  select.value = String(row.target);
+  byId('check-caption').textContent = 'Saved ' + when(row.issued) +
+    '. Which forecast came closest? “Last reading” assumes conditions stayed the same.';
+  const unit = { temperature_f: '°F', wind_mph: ' mph', humidity_pct: '%' }[metric];
+  const errorUnit = metric === 'humidity_pct' ? ' percentage points' : unit;
+  const forecasts = [['Adaptive', row.adaptive], ['NWS', row.nws], ['Last reading', row.persistence]];
+  const values = forecasts.map(([,v]) => v);
+  if (revealed) values.push(row.actual);
+  const low = Math.min(...values), high = Math.max(...values);
+  const percent = v => (high === low ? 50 : 5 + 90 * (v - low) / (high - low)) + '%';
+  plot.append(elt('p', revealed ? 'Station ' + when(row.observed) + ' · ' + value(row.actual) + unit
+    : 'Forecast for ' + clockText(row.target), 'plot-title'));
+  for (const [name, v] of forecasts) {
+    const label = elt('p', name + ' · ' + value(v) + unit, 'plot-label');
+    if (revealed) {
+      const error = Math.round(Math.abs(row.actual - v) * 1000) / 1000;
+      const miss = error === 0 ? 'Exact' : 'Off by ' + (error < 0.1 ? '<0.1' : value(error)) + errorUnit;
+      label.append(elt('span', miss));
+    }
+    const line = elt('div', null, 'plot-line');
+    line.setAttribute('aria-hidden', 'true');
+    const dot = elt('i');
+    dot.style.left = percent(v);
+    line.append(dot);
+    if (revealed) {
+      const mark = elt('b');
+      mark.style.left = percent(row.actual);
+      line.append(mark);
+    }
+    plot.append(label, line);
+  }
+  plot.append(elt('p', revealed ? 'Dots show forecasts. The orange mark is the station reading.' :
+    'Each dot marks a forecast. Higher values sit farther right.', 'fine'));
+}
+let outlookTimer;
+function renderOutlook() {
+  const now = Date.now() / 1000;
+  if (!areaView) renderLocalPredictions();
+  upcoming = statusError ? [] : forecastHours(currentStatus, now);
+  const active = points[position];
+  const preserve = active?.forecast || (lookingBack && position < points.length - 1);
+  renderTrack(preserve ? active.at : null);
+  renderPlan();
+  // A forecast may expire before the next network refresh. Retire it locally,
+  // including while a request is in flight, without polling the feeds again.
+  clearTimeout(outlookTimer);
+  if (areaView) {
+    if (!statusError) byId('status-label').textContent = upcoming.length ? 'Area forecast' : 'Forecast unavailable';
+    const deadlines = (currentStatus?.hours || []).flatMap(h => [h.at, h.model?.expires, h.nws?.expires])
+      .concat(upcoming.map(p => p.outing?.expires)).filter(t => t > now);
+    if (deadlines.length) outlookTimer = setTimeout(renderOutlook, Math.max(1, Math.min(...deadlines) * 1000 - Date.now() + 1));
+    return;
+  }
+  const model = currentStatus?.local_predictions;
+  if (!isFresh(model?.last_issued_at, now)) return;
+  const deadlines = [model.last_issued_at + outlookLifetime];
+  for (const rows of Object.values(model.future || {})) {
+    for (const row of rows) if (row.valid_at > now) deadlines.push(row.valid_at);
+  }
+  for (const p of upcoming) if (p.outing) deadlines.push(p.outing.expires);
+  outlookTimer = setTimeout(renderOutlook, Math.max(1, Math.min(...deadlines) * 1000 - Date.now() + 1));
+}
+function renderAlmanac() {
+  const history = (currentStatus?.history || []).map(observation);
+  const latest = observation(currentStatus?.latest || {});
+  byId('read-time').textContent = latest.at ? when(latest.at) + ' MT' : 'Waiting for readings';
+  earlier = historyHours(history, latest);
+  if (!earlier.some((p) => !p.missing)) lookingBack = false;
+  renderOutlook();
+  days = journalDays(history);
+  if (!days.has(selectedDay)) selectedDay = null;
+  const select = byId('day');
+  select.replaceChildren();
+  for (const [key, rows] of [...days].reverse()) {
+    const option = elt('option', dateText(rows[0].at));
+    option.value = key;
+    select.append(option);
+  }
+  showDay();
+  renderCheck();
+}
+function moveDay(delta) {
+  const keys = [...days.keys()];
+  selectedDay = keys[keys.indexOf(selectedDay || keys.at(-1)) + delta] || null;
+  showDay();
+}
+function revealDetails() {
+  const target = byId(location.hash.slice(1));
+  if (!target) return;
+  const section = target.closest('details');
+  if (section) {
+    section.open = true;
+    target.scrollIntoView();
+  }
+}
+byId('scrub').addEventListener('input', (e) => selectPoint(Number(e.target.value)));
+byId('prev').addEventListener('click', () => selectPoint(position - 1));
+byId('next').addEventListener('click', () => selectPoint(position + 1));
+byId('switch-time').addEventListener('click', () => {
+  lookingBack = !lookingBack;
+  renderTrack();
+});
+byId('activity').addEventListener('change', loadActivity);
+if (!areaView) {
+  for (const id of ['check-metric', 'check-range', 'check-hour'])
+    byId(id).addEventListener('change', () => {
+      checkedHour = Number(byId('check-hour').value);
+      revealed = false;
+      renderCheck();
+    });
+  byId('reveal').addEventListener('click', () => {
+    checkedHour = Number(byId('check-hour').value);
+    revealed = !revealed;
+    renderCheck();
+  });
+}
+for (const id of ['temp', 'limit', 'gust', 'dry'])
+  byId(id).addEventListener('change', () => {
+    try {
+      localStorage.setItem(
+        'barefoot-' + byId('activity').value,
+        JSON.stringify([byId('temp').value, byId('limit').value, byId('gust').value, byId('dry').checked]),
+      );
+    } catch {}
+    renderPlan();
+  });
+if (!areaView) {
+  byId('day').addEventListener('change', (e) => {
+    selectedDay = e.target.value;
+    showDay();
+  });
+  byId('older').addEventListener('click', () => moveDay(-1));
+  byId('newer').addEventListener('click', () => moveDay(1));
+}
+if (typeof window !== 'undefined') {
+  if (areaView) byId('status-label').href = '#credits';
+  else {
+    window.addEventListener('hashchange', revealDetails);
+    byId('status-label').addEventListener('click', () => {
+      byId('updates').open = true;
+    });
+    revealDetails();
+  }
+  window.addEventListener('resize', scheduleLandscape);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+  });
+  loadActivity();
+}
+
+// Keep the weather usable without canvas. Draw only the final selection per frame.
+let frame;
+function scheduleLandscape() {
+  if (!byId('art').getContext) return;
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(() => {
+    const p = points[position];
+    paintLandscape(p?.at ? p : { at: Date.now() / 1000 });
+  });
+}
+
+function paintLandscape(point) {
+  const canvas = byId('art'),
+    c = canvas.getContext('2d'),
+    W = canvas.clientWidth,
+    H = canvas.clientHeight,
+    scale = Math.min(window.devicePixelRatio || 1, 2, 2400 / W);
+  if (!W || !H || !c) return;
+  canvas.width = W * scale;
+  canvas.height = H * scale;
+  c.scale(scale, scale);
+  let seed = 718;
+  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const mobile = W <= 760;
+  const { hour, month } = mountainParts(point.at);
+  // An illustrated seasonal light cycle. Cloud cover is not measured.
+  const light = 12 - 2.5 * Math.cos(((month - 1) * Math.PI) / 6);
+  const distance = light / 2 - Math.abs(hour - 12.5);
+  const step = distance > 1 ? 0 : Math.min(6, Math.max(1, Math.floor(2 - distance)));
+  const raining = point.rain > 0;
+  const lean = Math.min(0.9, 0.1 + (point.w || 0) / 35);
+  const sky = [
+    ['#93b6c3', '#ffd399', '#ff915f'],
+    ['#9fa9bf', '#ffbe88', '#f17e58'],
+    ['#263b5e', '#655577', '#ce7475'],
+    ['#172c47', '#454265', '#ab6882'],
+    ['#132741', '#2f3958', '#76587b'],
+    ['#112538', '#273453', '#57476a'],
+    ['#101e32', '#21314c', '#4d4365'],
+  ][step];
+  const dusk = step >= 2;
+  byId('sky').classList.toggle('night', dusk);
+  if (!step) sky.splice(0, 3, '#7dbbd1', '#d6e6d7', '#ffdcaf');
+  if (raining && !dusk) sky.splice(0, 3, '#89a6b3', '#c3d2cd', '#e1d7b9');
+  const gr = c.createLinearGradient(0, 0, 0, H * 0.82);
+  gr.addColorStop(0, sky[0]);
+  gr.addColorStop(0.72, sky[1]);
+  gr.addColorStop(1, sky[2]);
+  c.fillStyle = gr;
+  c.fillRect(0, 0, W, H);
+  function disk(x, y, r, col) {
+    c.fillStyle = col;
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  function line(x, y, u, v, col, w = 1) {
+    c.strokeStyle = col;
+    c.lineWidth = w;
+    c.beginPath();
+    c.moveTo(x, y);
+    c.lineTo(u, v);
+    c.stroke();
+  }
+  function poly(points, col) {
+    c.beginPath();
+    points.forEach(([x, y]) => c.lineTo(x, y));
+    c.closePath();
+    c.fillStyle = col;
+    c.fill();
+  }
+  const sx = W * (mobile ? 0.77 : 0.735),
+    sy = H * (mobile ? 0.673 : 0.485) + step * H * 0.09,
+    r = Math.min(W * 0.072, H * 0.094);
+  let glow = c.createRadialGradient(sx, sy, 0, sx, sy, r * 4);
+  glow.addColorStop(0, '#fff9bacc');
+  glow.addColorStop(1, '#ffcc8000');
+  if (!dusk && !raining) {
+    disk(sx, sy, r * 4, glow);
+    disk(sx, sy, r, '#ffface');
+  }
+  for (let j = 0; j < 200; j++) {
+    const x = rand() * W,
+      y = rand() * H * 0.71,
+      size = 0.3 + rand() * 0.9;
+    if (dusk && !raining && x > W * 0.48) disk(x, y, size, '#fffcdf99');
+  }
+  for (let j = 0; j < 35; j++) {
+    let x = rand() * 1.35 * W - 0.12 * W,
+      y = (0.2 + rand() * 0.51) * H,
+      w = rand() * W * 0.18 + 12;
+    if (x < W * 0.4 && y < H * 0.59) continue;
+    for (let k = 0; k < 9; k++) {
+      let xx = x + rand() * w * 0.65,
+        yy = y + rand() * 10,
+        ww = w * (rand() * 0.65 + 0.3);
+      poly(
+        [
+          [xx, yy],
+          [xx + ww * 0.5, yy - 1 - rand() * 2],
+          [xx + ww, yy - 3],
+          [xx + ww * 0.48, yy + 1],
+        ],
+        dusk ? '#ffcce409' : '#fff2c326',
+      );
+    }
+  }
+  const base = mobile ? 0.82 : 0.76,
+    amp = mobile ? 0.105 : 0.24;
+  const ridge = [
+    [0, 0.11],
+    [0.07, 0.24],
+    [0.19, 0.05],
+    [0.29, 0.2],
+    [0.34, 0.11],
+    [0.41, 0.32],
+    [0.44, 0.22],
+    [0.487, 0.61],
+    [0.51, 0.51],
+    [0.545, 0.85],
+    [0.56, 0.82],
+    [0.59, 1.13],
+    [0.608, 1.05],
+    [0.626, 1.18],
+    [0.644, 0.96],
+    [0.656, 1.02],
+    [0.685, 0.67],
+    [0.716, 0.47],
+    [0.751, 0.6],
+    [0.767, 0.49],
+    [0.795, 0.81],
+    [0.811, 0.73],
+    [0.837, 0.87],
+    [0.852, 0.71],
+    [0.867, 0.78],
+    [0.895, 0.55],
+    [0.91, 0.59],
+    [0.927, 0.42],
+    [0.948, 0.47],
+    [1, 0.16],
+  ];
+  function rough(a, b, v, depth, out) {
+    if (!depth) {
+      out.push(b);
+      return;
+    }
+    let mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + v * (rand() - 0.5)];
+    rough(a, mid, v * 0.57, depth - 1, out);
+    rough(mid, b, v * 0.57, depth - 1, out);
+  }
+  function jag(p, noise) {
+    let out = [p[0]];
+    for (let j = 1; j < p.length; j++) rough(p[j - 1], p[j], noise, 4, out);
+    return out;
+  }
+  const range = ridge.map(([x, y]) => [x * W, H * (base - y * amp)]);
+  const edge = jag(range, H * 0.024);
+  poly([...edge, [W, H], [0, H]], dusk ? '#30354f' : '#856570');
+  c.save();
+  c.clip();
+  for (let j = 1; j < range.length - 1; j++) {
+    const [x, y] = range[j];
+    if (y > range[j - 1][1] || y > range[j + 1][1]) continue;
+    const b = H * base,
+      dx = (b - y) * 0.9;
+    poly(
+      jag(
+        [
+          [x, y - 1],
+          [x + dx * 0.31, y + (b - y) * 0.44],
+          [x + dx, b],
+          [x - dx * 0.42, b],
+          [x - dx * 0.14, y + (b - y) * 0.64],
+          [x + dx * 0.06, y + (b - y) * 0.35],
+        ],
+        dx * 0.12,
+      ),
+      dusk ? '#272d46' : '#604f64',
+    );
+    poly(
+      jag(
+        [
+          [x, y - 3],
+          [x + dx * 0.23, y + dx * 0.36],
+          [x + dx * 0.04, y + dx * 0.19],
+          [x - dx * 0.18, y + dx * 0.46],
+          [x - dx * 0.13, y + dx * 0.22],
+          [x - dx * 0.53, y + dx * 0.54],
+          [x - dx * 0.29, y + dx * 0.2],
+          [x - dx * 0.78, y + dx * 0.42],
+          [x - dx * 0.78, y - 10],
+        ],
+        dx * 0.1,
+      ),
+      dusk ? '#85728a' : '#f6bc8d',
+    );
+  }
+  c.restore();
+  for (let k = 0; k < 4; k++) {
+    const levels = dusk
+      ? ['#283349', '#203246', '#182e3b', '#132e31']
+      : ['#73545b', '#4e4852', '#293f46', '#132e31'];
+    const pts = [];
+    for (let j = 0; j <= 26; j++) {
+      const x = j / 26;
+      pts.push([
+        x * W,
+        H *
+          ((mobile ? 0.813 : 0.72) +
+            k * (mobile ? 0.048 : 0.073) +
+            0.032 * Math.sin(x * 8 + k * 1.85) +
+            0.019 * Math.sin(x * 17 + k * 0.74) +
+            rand() * 0.024),
+      ]);
+    }
+    const rim = jag(pts, 4);
+    poly([...rim, [W, H], [0, H]], levels[k]);
+    if (k > 0)
+      for (const [x, y] of rim) {
+        let h = rand() ** 4 * 13 + 2;
+        poly(
+          [
+            [x - h * 0.34, y + 2],
+            [x, y - h],
+            [x + h * 0.34, y + 3],
+          ],
+          levels[k],
+        );
+      }
+  }
+  const ink = '#132e31',
+    S = Math.min(H / 545, W / 850 + 0.26),
+    floor = H * (mobile ? 0.93 : 0.91);
+  c.save();
+  c.translate(W * (mobile ? 0.72 : 0.78), floor);
+  c.scale(S, S);
+  function box(x, y, w, h, color) {
+    c.fillStyle = color;
+    c.fillRect(x, y, w, h);
+  }
+  // A farmhouse and the station mast.
+  box(-72, -40, 128, 64, ink);
+  poly(
+    [
+      [-83, -39],
+      [-62, -66],
+      [33, -66],
+      [56, -39],
+    ],
+    dusk ? '#453c47' : '#984e3a',
+  );
+  box(-50, -77, 9, 20, ink);
+  box(-53, -78, 15, 4, ink);
+  poly(
+    [
+      [5, -39],
+      [33, -65],
+      [63, -38],
+      [63, 6],
+      [5, 6],
+    ],
+    ink,
+  );
+  line(2, -37, 33, -68, ink, 5);
+  line(33, -68, 68, -37, ink, 5);
+  for (const x of [-57, -33, -10, 18, 43]) {
+    box(x, -30, 8, 14, '#ffc46e');
+    line(x, -23, x + 8, -23, ink);
+    line(x + 4, -30, x + 4, -16, ink);
+  }
+  box(30, -47, 7, 8, '#ffdf8e');
+  box(-92, -6, 184, 34, ink);
+  const mx = -125;
+  line(mx, 8, mx, -110, ink, 3);
+  line(mx - 15, -86, mx + 15, -86, ink, 3);
+  box(mx - 17, -91, 9, 7, ink);
+  box(mx + 10, -90, 6, 4, ink);
+  line(mx - 13, -106, mx + 13, -106, ink, 2);
+  disk(mx - 13, -106, 4, ink);
+  disk(mx + 13, -106, 4, ink);
+  disk(mx, -111, 3, ink);
+  line(mx, -70, mx - 20, 5, ink);
+  line(mx, -70, mx + 20, 5, ink);
+  function tree(x, y, len, ang, n) {
+    const u = x + Math.sin(ang) * len,
+      v = y - Math.cos(ang) * len;
+    line(x, y, u, v, ink, 0.48 + 0.12 * n * n);
+    if (n > 0) {
+      tree(u, v, len * (0.66 + rand() * 0.2), ang + rand() * 0.56 - 0.19, n - 1);
+      tree(u, v, len * (0.55 + rand() * 0.22), ang - rand() * 0.61 - 0.12, n - 1);
+      if (n > 3) tree(u, v, len * 0.57, ang + 0.61, n - 2);
+    }
+  }
+  tree(104, 13, 43, 0.04, 8);
+  tree(142, 22, 32, 0.14, 7);
+  c.restore();
+  for (let x = 0; x < W; x += 1.3) {
+    let y = H * (0.94 + 0.021 * Math.sin((x / W) * 9));
+    let h = (4 + rand() ** 4 * 30) * S;
+    line(x, y, x + h * lean, y - h, ink, 1.3);
+    if (rand() < 0.12) line(x + h * lean, y - h, x + h * (lean + 0.06), y - h - 4, ink, 2.2);
+  }
+  poly(
+    [
+      [0, H * 0.948],
+      [W * 0.19, H * 0.96],
+      [W * 0.45, H * 0.93],
+      [W * 0.68, H * 0.937],
+      [W * 0.82, H * 0.908],
+      [W, H * 0.956],
+      [W, H],
+      [0, H],
+    ],
+    ink,
+  );
+  if (raining)
+    for (let j = 0; j < 380; j++) {
+      const x = rand() * W,
+        y = rand() * H;
+      line(x, y, x - 12 * lean, y + 12, '#daebf44c');
+    }
+  const pix = c.getImageData(0, 0, canvas.width, canvas.height),
+    buf = pix.data;
+  for (let j = 0; j < buf.length; j += 4) {
+    const v = (rand() - 0.5) * 14 * Math.min(1, ((buf.length - j) / buf.length) * 10);
+    buf[j] += v;
+    buf[j + 1] += v;
+    buf[j + 2] += v;
+  }
+  c.putImageData(pix, 0, 0);
+}
+
+refresh();
+setInterval(refresh, 120000);

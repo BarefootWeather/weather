@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en" data-view="area">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#132e31" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'" />
+    <title>Barefoot Weather · Colorado Front Range</title>
+    <meta
+      name="description"
+      content="Explore the next six hours on Colorado’s Front Range and find a time to get outside."
+    />
+    <link rel="stylesheet" href="./style.css?v=50f9a77ecb16" />
+    <script src="./app.js?v=68477c4a5b7f" defer></script>
+  </head>
+  <body>
+    <section id="demo-banner" class="demo-banner" hidden>
+      <strong>DEMO READINGS.</strong> These sample readings and results are made up so you can look around.
+    </section>
+    <section class="sky" id="sky">
+      <canvas id="art" aria-hidden="true"></canvas>
+      <div class="wrap">
+        <header>
+          <div class="brand">
+            <svg
+              viewBox="0 0 48 37"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.3"
+              stroke-linecap="round"
+            >
+              <path
+                d="M2 27h44M6 32h36M15 36h18M11 26a13 13 0 0 1 26 0M24 2v6M12 5l3 5M3 14l5 3M36 5l-3 5M45 14l-5 3"
+              /></svg
+            >Barefoot Weather
+          </div>
+          <div class="date">
+            <a href="#updates" id="status-label">Checking for updates…</a><span id="last-seen"></span>
+          </div>
+        </header>
+        <div class="main" aria-live="polite" aria-atomic="true">
+          <p class="small">
+            <span id="site-name">Firestone area, Colorado</span> · <span id="when">Mountain time</span>
+          </p>
+          <div class="reading">
+            <h1 class="degrees"><span id="deg">—</span><sup>°F</sup></h1>
+            <div class="facts">
+              <span
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                >
+                  <path d="M2 9h10a3 3 0 1 0-3-3M2 13h17a3 3 0 1 0-3-3M4 17h9a2.5 2.5 0 1 1-2.5 2.5" /></svg
+                ><span id="wind"></span></span
+              ><span
+                ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                  <path d="M12 2Q5 11 5 15a7 7 0 0 0 14 0Q19 11 12 2Z" />
+                  <path d="M9 15q0 3 3 3" /></svg
+                ><span id="rh"></span
+              ></span>
+            </div>
+          </div>
+          <h2 class="story" id="story">Checking the outlook…</h2>
+          <p id="note" class="narrative"></p>
+        </div>
+      </div>
+    </section>
+    <section class="timeline">
+      <div class="wrap">
+        <div class="row">
+          <h2 id="hours">The next six hours</h2>
+          <button id="switch-time" hidden disabled></button><span class="hint" id="hint"></span>
+          <div class="rail">
+            <button id="prev" aria-label="Previous time">←</button
+            ><button id="next" aria-label="Next time">→</button>
+          </div>
+        </div>
+        <div class="track" id="track">
+          <svg viewBox="0 0 600 119" preserveAspectRatio="none" aria-hidden="true">
+            <path
+              id="thread"
+              stroke="#f4bf74"
+              stroke-width="1.7"
+              vector-effect="non-scaling-stroke"
+              fill="none"
+            />
+          </svg>
+          <div id="stops"></div>
+          <input
+            type="range"
+            min="0"
+            max="6"
+            value="0"
+            disabled
+            id="scrub"
+            aria-label="Explore weather by time"
+          />
+        </div>
+        <p id="hour-outlook" aria-live="polite"></p>
+      </div>
+    </section>
+    <main class="page wrap">
+      <section class="walk">
+        <div>
+          <p class="small">On the Front Range</p>
+          <h2>
+            Time for
+            <select id="activity" aria-label="Outdoor activity">
+              <option value="walk">a walk</option>
+              <option value="ride">a bike ride</option>
+              <option value="garden">gardening</option></select
+            >?
+          </h2>
+          <p class="ask">
+            I’d like it
+            <label
+              >at least
+              <select id="temp" aria-label="Minimum temperature">
+                <option>20°F</option>
+                <option>30°F</option>
+                <option>35°F</option>
+                <option>40°F</option>
+                <option>45°F</option>
+                <option selected>50°F</option>
+                <option>55°F</option>
+                <option>60°F</option>
+                <option>65°F</option>
+                <option>70°F</option>
+              </select></label
+            >
+            with
+            <label
+              >wind under
+              <select id="limit" aria-label="Maximum wind speed">
+                <option>5 mph</option>
+                <option>10 mph</option>
+                <option selected>15 mph</option>
+                <option>20 mph</option>
+                <option>25 mph</option></select
+              >.</label
+            >
+          </p>
+          <div class="preferences">
+            <label>Gusts
+              <select id="gust">
+                <option value="">Any speed</option>
+                <option value="15">Under 15 mph</option>
+                <option value="20">Under 20 mph</option>
+                <option value="25">Under 25 mph</option>
+                <option value="30">Under 30 mph</option>
+                <option value="40">Under 40 mph</option>
+              </select>
+            </label>
+            <label><input type="checkbox" id="dry" /> Avoid precipitation</label>
+          </div>
+          <p class="fine">Temperature and wind must fit both the <span id="forecast-name">Open-Meteo Best Match</span> and National Weather Service (NWS)
+            forecasts at the start. Optional limits check all three Open-Meteo models for the hour that follows.</p>
+        </div>
+        <div class="result" aria-live="polite">
+          <p class="small">Start times that fit</p>
+          <h2 id="fit"></h2>
+          <p id="reason"></p>
+          <p id="outlook"></p>
+          <button id="compare" hidden></button>
+        </div>
+      </section>
+      
+      <footer id="credits">
+        <span>Colorado Front Range · Mountain time · Illustrated sky</span
+        ><span
+          >Forecasts:
+          <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> (<a
+            href="https://creativecommons.org/licenses/by/4.0/"
+            target="_blank"
+            rel="noopener noreferrer"
+            >CC BY 4.0</a
+          >) and the
+          <a href="https://www.weather.gov/" target="_blank" rel="noopener noreferrer"
+            >National Weather Service</a
+          >
+          </span
+        >
+      </footer>
+    </main>
+  </body>
+</html>
