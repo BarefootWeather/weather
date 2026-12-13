@@ -127,11 +127,16 @@ const verificationView = (() => {
   const title=(host,text)=>host.append(elt('h2',text));
   const summary=field=>field==='rain_in'?'CSI · higher is better':
     field==='pop'?'Brier score · lower is better':'Average miss · '+fields[field][1];
-  let archive,key,seq=0,leads=[],sources=[],events,focusId;
+  let archive,key,seq=0,leads=[],sources=[],events,focusId,replayTime,redraw,advancedOpen=false;
+  let preferences={};
+  function rememberSources() {
+    preferences.ids=[...el('sources').querySelectorAll('input')]
+      .filter(box=>box.disabled?box.dataset.chosen==='true':box.checked).map(box=>box.value);
+  }
   const leadName=i=>archive.edges[i]+'–'+archive.edges[i+1]+' h';
   function selectField(restore=false) {
-    const prior={ref:get('ref'),lead:+get('lead'),focusId,
-      ids:[...el('sources').querySelectorAll('input:checked')].map(box=>box.value)};
+    const prior=restore?preferences:{};
+    const changed=[];
     const records=archive.fields[get('field')] || [];
     events=episodes(records);
     const available=new Set();
@@ -159,11 +164,25 @@ const verificationView = (() => {
       const label=elt('label'), input=elt('input');
       input.type='checkbox';
       input.value=id;
-      input.checked=(restore && prior.ids.some(i=>sources.includes(i))?prior.ids:enabled).includes(id);
+      input.id='vf-source-'+id;
+      input.checked=(restore && prior.ids && (!prior.ids.length || prior.ids.some(i=>sources.includes(i)))?prior.ids:enabled).includes(id);
       label.append(input,labels[id]);
       el('sources').append(label);
     }
-    focusId=restore?prior.focusId:null;
+    if (restore) {
+      if (prior.lead!=null && !leads.includes(prior.lead)) changed.push('Lead unavailable. '+(leads.length?'Showing '+leadName(+get('lead'))+'.':'No leads available.'));
+      if (prior.ref && get('ref')!==prior.ref) changed.push('Reference '+labels[prior.ref]+' unavailable. '+
+        (get('ref')?'Using '+labels[get('ref')]+'.':'No reference for this measurement.'));
+      const absent=prior.ids?.filter(id=>!sources.includes(id)) || [];
+      if (absent.length) changed.push('Sources unavailable here · '+absent.map(id=>labels[id]).join(', ')+
+        (sources.length && absent.length===prior.ids.length?'. Showing available starting sources.':'.'));
+    } else {
+      focusId=null;
+      replayTime=null;
+      preferences={lead:+get('lead'),ref:get('ref')};
+      rememberSources();
+    }
+    el('change').textContent=changed.join(' ');
   }
   function reset() {
     for (const id of ['season','hour','regime','min','max','wind','quality']) set(id,'');
@@ -196,6 +215,7 @@ const verificationView = (() => {
     title(host,summary(field));
     note(host,'Select a lead to inspect it. Darker shading means larger misses or lower CSI. Each column uses its own shared hours. Exact forecast ages can differ within a column.');
     const wrap=elt('div',null,'table-scroll');
+    scrollRegion(wrap,'Forecast scores by lead');
     const table=elt('table',null,'vf-map');
     table.setAttribute('aria-label','Paired forecast scores by lead time');
     const head=table.createTHead().insertRow();
@@ -205,7 +225,8 @@ const verificationView = (() => {
     for (const c of columns) {
       const th=elt('th'), btn=elt('button',leadName(c.i));
       btn.setAttribute('aria-pressed',String(c.i===+get('lead')));
-      btn.onclick=()=>{set('lead',c.i);render();el('lead').focus({preventScroll:true});};
+      btn.id='vf-column-'+c.i;
+      btn.onclick=()=>{preferences.lead=c.i;set('lead',c.i);keepView(render);};
       th.append(btn);
       head.append(th);
     }
@@ -249,6 +270,9 @@ const verificationView = (() => {
     reportTable(host,'Average forecast miss in '+fields[field][1],['Source','Average miss','Compared hours'],
       ordered.map(s=>[labels[s.id],fmt(s.mae),s.n]));
     const advanced=elt('details',null,'cl-notes');
+    advanced.id='vf-advanced';
+    advanced.open=advancedOpen;
+    advanced.ontoggle=()=>{if (advanced.isConnected) advancedOpen=advanced.open;};
     advanced.append(elt('summary','Advanced statistics and uncertainty'));
     host.append(advanced);
     reportTable(advanced,'Error profile in '+fields[field][1],['Source','MAE','RMSE','Bias','Median |error|','P90','P95','Skill'],
@@ -265,7 +289,11 @@ const verificationView = (() => {
 
   function diagnostics(host,c,field,ref) {
     const ids=c.stats.map(s=>s.id);
-    if (!ids.includes(focusId)) focusId=ids.find(id=>id!==ref)||ids[0];
+    if (!ids.includes(focusId)) {
+      const next=ids.find(id=>id!==ref)||ids[0];
+      if (focusId) announceChange('The inspection source is no longer selected. Showing '+labels[next]+'.');
+      focusId=next;
+    }
     const label=elt('label','Inspect one source');
     const select=elt('select');
     select.id='vf-focus';
@@ -324,7 +352,10 @@ const verificationView = (() => {
       for (const [week,v] of values) bar(trend,week,v,max,skillTrend?pct(v):fmt(v,3));
       if (weeks.size===1) note(trend,'Only one week represented. No trend yet.');
       if (skillTrend) note(trend,'Green indicates a smaller miss than the reference. Rust indicates a larger miss.');
-      replay(body,c.rows,field,focusId);
+      const plotHost=elt('div');
+      body.append(plotHost);
+      redraw=()=>{plotHost.replaceChildren();replay(plotHost,c.rows,field,focusId);};
+      redraw();
     }
     select.onchange=draw;
     draw();
@@ -348,6 +379,7 @@ const verificationView = (() => {
     if (!plot) return;
     const slider=elt('input',null,'time-picker'), readout=elt('div',null,'inspection');
     slider.type='range';
+    slider.id='vf-inspection';
     slider.min=0;
     slider.max=rows.length-1;
     slider.setAttribute('aria-label','Replay shared forecast hours');
@@ -355,6 +387,8 @@ const verificationView = (() => {
       hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
     function inspect(i) {
       const r=rows[i], [issue,v,input]=r.pairs[id];
+      if (replayTime===r.at && readout.childElementCount) return;
+      replayTime=r.at;
       plot.show((r.at-times[0])/3600);
       slider.value=i;
       const number=n=>fmt(n*scale,rain?3:1)+' '+unit;
@@ -366,16 +400,20 @@ const verificationView = (() => {
         elt('span','Ecowitt '+obs+' · '+['measured','recovered','hour ending'][r.q]+' '+stamp(r.sensor)));
       slider.setAttribute('aria-valuetext',readout.innerText.replaceAll('\n',' '));
     }
-    plot.plot.onpointermove=e=>{
+    plot.plot.onpointerdown=plot.plot.onpointermove=e=>{
       const t=times[0]+plot.index(e)*3600;
       inspect(rows.reduce((best,r,i)=>Math.abs(r.at-t)<Math.abs(rows[best].at-t)?i:best,0));
     };
     slider.oninput=()=>inspect(+slider.value);
     host.append(slider,readout);
-    inspect(rows.length-1);
+    const index=rows.findIndex(r=>r.at===replayTime);
+    if (index<0 && replayTime!=null) announceChange('The inspected hour is unavailable. Showing the latest shared hour.');
+    inspect(index<0?rows.length-1:index);
   }
   function render() {
     const field=get('field'),ref=get('ref'),host=el('results');
+    redraw=null;
+    if (el('advanced')) advancedOpen=el('advanced').open;
     host.replaceChildren();
     const records=subset(archive.fields[field]||[]);
     if (!records) return note(host,'Check the date or temperature limits. Minimum must be at or below maximum.');
@@ -413,36 +451,65 @@ const verificationView = (() => {
     scores(host,c,field,ref,blocks,spells);
     diagnostics(host,c,field,ref);
   }
+  let requested;
+  function inspect(lead,from,to) {
+    requested={lead,from,to};
+    if (!archive) return;
+    requested=null;
+    set('field','temperature_f');
+    for (const id of ['season','hour','regime','min','max','wind','quality']) set(id,'');
+    focusId=replayTime=null;
+    preferences={lead,ref:'nws',ids:['adaptive','nws','last'],customEnd:true};
+    selectField(true);
+    set('from',from);
+    set('to',to);
+    render();
+  }
   async function load(timestamp,force=false) {
-    if (timestamp===key && !force) return;
+    if (timestamp===key && !force) {
+      if (archive && el('retry').hidden && nowSeconds()-archive.asOf>3600 && !el('message').textContent.includes('Stale'))
+        el('message').textContent+=' · Stale archive';
+      return;
+    }
     key=timestamp;
     const request=++seq;
-    el('message').textContent='Loading saved forecasts…';
-    el('retry').hidden=el('ready').hidden=true;
+    if (!archive) el('message').textContent='Loading saved forecasts…';
+    el('retry').hidden=true;
     try {
       const data=await json('./data/verification.json');
       if (request!==seq) return;
       if (!data.fields || !Array.isArray(data.edges) || !Number.isFinite(data.asOf)) throw Error();
-      archive=data;
-      const previous=get('field');
-      el('field').replaceChildren(...Object.entries(fields).map(([id,[label]])=>new Option(label,id)));
-      if (previous) set('field',previous);
-      el('controls').onchange=e=>{
-        if (e.target===el('field')) selectField(true);
-        render();
-      };
-      el('reset').onclick=reset;
-      el('ready').hidden=false;
-      el('message').textContent='Firestone town forecasts · archive through '+when(data.asOf)+' MT'+
-        (nowSeconds()-data.asOf>3600?' · Stale archive':'');
-      if (previous) {selectField(true);render();} else reset();
+      keepView(()=>{
+        const previous=get('field');
+        const followLatest=archive && get('to')===dayKey(archive.asOf) && !preferences.customEnd;
+        archive=data;
+        if (followLatest) set('to',dayKey(data.asOf));
+        el('field').replaceChildren(...Object.entries(fields).map(([id,[label]])=>new Option(label,id)));
+        if (previous) set('field',previous);
+        el('controls').onchange=e=>{
+          if (e.target===el('field')) selectField(true);
+          else if (e.target===el('lead')) preferences.lead=+get('lead');
+          else if (e.target===el('ref')) preferences.ref=get('ref');
+          else if (e.target===el('to')) preferences.customEnd=true;
+          else if (el('sources').contains(e.target)) rememberSources();
+          keepView(render);
+        };
+        el('reset').onclick=reset;
+        el('ready').hidden=false;
+        el('message').textContent='Firestone town forecasts · archive through '+when(data.asOf)+' MT'+
+          (nowSeconds()-data.asOf>3600?' · Stale archive':'');
+        if (requested) inspect(requested.lead,requested.from,requested.to);
+        else if (previous) {selectField(true);render();} else reset();
+      });
     } catch {
       if (request!==seq) return;
-      el('ready').hidden=true;
-      el('message').textContent='Verification archive unavailable. Other Lab reports are separate.';
+      key=undefined;
+      el('ready').hidden=!archive;
+      el('message').textContent=archive?'Update failed. Showing saved verification through '+when(archive.asOf)+' MT.':
+        'Verification archive unavailable. Other Lab reports are separate.';
       el('retry').hidden=false;
       el('retry').onclick=()=>load(timestamp,true);
     }
   }
-  return {load};
+  return {load,inspect,resize:()=>redraw?.()};
 })();

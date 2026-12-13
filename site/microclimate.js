@@ -183,9 +183,10 @@ const microView = (() => {
       ['Measurement · lead','Prior MAE · V2 / NWS / last','Recent MAE · V2 / NWS / last','Watch'],
       db.monitor.map(([k,h,a,b,status])=>[fields[k][0]+' · '+unit(k)+' · '+h+' h',cell(a),cell(b),states[status]]));
     else host.append(note('No completed V2 matches yet.'));
-    host.append(note('Watch requires 48 paired hours on five dates and 144 on 14 earlier dates. A rise of 0.5°F, 0.5 mph or 2 percentage points in MAE or in excess error versus the lower baseline triggers review. Weather mix can shift these numbers. The existing V2 fallback remains active.'));
+    host.append(note('Watch requires 48 paired hours on five dates and 144 on 14 earlier dates. A rise of 0.5°F, 0.5 mph or 2 percentage points in MAE or in excess error versus the lower baseline triggers review. Weather mix can shift these numbers. This check monitors the background V2 candidate. Barefoot Forecast remains the active method.'));
   }
   const colors=['#164d46','#ac4b1c','#4566aa','#77456e','#67611e','#a12842','#066487','#5e6745','#8f4c26','#5368a2','#843a9c','#097370'];
+  let eventTime,eventKey,redraw,pending;
   function chart(rows,keys,field) {
     const host=el('chart'), [label,u]=fields[field];
     const legend=elt('div',null,'cl-legend');
@@ -214,10 +215,13 @@ const microView = (() => {
     const slider=elt('input',null,'time-picker'),readout=elt('div',null,'inspection');
     slider.type='range';
     slider.max=rows.length-1;
+    slider.id='mc-inspection';
     slider.setAttribute('aria-label','Inspect event hour');
     host.append(slider,readout);
     function show(index) {
       const i=Math.max(0,Math.min(rows.length-1,index));
+      if (eventTime===rows[i].at && readout.childElementCount) return;
+      eventTime=rows[i].at;
       slider.value=i;
       g.show(i);
       const title=when(rows[i].at)+' MT · '+(rows[i].during?'During':'Context');
@@ -237,24 +241,32 @@ const microView = (() => {
     slider.oninput=()=>show(+slider.value);
     g.plot.onpointermove=g.plot.onpointerdown=e=>show(g.index(e));
     const first=rows.findIndex(r=>r.during && r.point);
-    show(first<0?rows.length-1:first);
+    const prior=rows.findIndex(r=>r.at===eventTime);
+    if (prior<0 && eventTime!=null) announceChange('The selected hour is unavailable. Showing the start of the episode.');
+    show(prior>=0?prior:first<0?rows.length-1:first);
   }
 
   function replay() {
     const e=events[+el('episode').value];
     if (!e) return;
     const key=el('kind').value, field=el('field').value, before=el('cut').value==='before';
+    const id=key+'-'+e.first;
+    if (eventKey!==id) eventTime=null;
+    eventKey=id;
     const rows=Micro.replay(db,e,field,before);
     const keys=Object.keys(sources).filter(k=>rows.some(r=>r.values[k]));
     const host=el('results'), intro=el('event-intro');
     const units={pressure:'hPa',temp:'°F',rain:'in',wind:'mph',gust:'mph',change:'°F'};
     const label=key==='change'||key==='pressure'?'Largest change':rules[key][4]==='low'?'Lowest':'Highest';
+    const expanded=openSections(intro);
     intro.replaceChildren(elt('h2',when(e.start)+' – '+when(e.end)+' MT'),
       note(`${label} · ${fmt(e.peak,key==='rain'?'rain_in':key)} ${units[rules[key][1]]} at ${when(e.peakAt)} MT · ${e.n} qualifying samples. `+
         (key==='gust' || key==='pressure'?'This replay shows related measurements. The event sensor has no comparable forecast.':'')));
     const stream=rules[key][1];
     const readings=db.signals[stream].filter(p=>p[0]>=e.first && p[0]<=e.end);
     const details=elt('details',null,'cl-notes');
+    details.id='readings-'+id;
+    details.open=expanded.has(details.id);
     details.append(elt('summary','See the qualifying readings'));
     reportTable(details,'Episode samples',['Measured at · MT','Interval start','Value · '+units[stream]],
       readings.map(([t,v,a])=>[when(t),a?when(a):'—',fmt(v,key==='rain'?'rain_in':key)]));
@@ -262,9 +274,12 @@ const microView = (() => {
     const selected=el('lines').value;
     const visible=keys.filter(k=>selected==='all' || (selected==='obs' ? airport(k) :
       selected==='town' ? !airport(k) && !['local','adaptive','v2'].includes(k) : ['nws','local','adaptive','v2'].includes(k)));
-    chart(rows,visible,field);
-    if (!visible.length && selected!=='all') el('chart').append(note('No pairs for this group. Showing available station values.'));
-    if (visible.length && rows.some(r=>r.during)) el('chart').append(note('Shading marks targets during the episode. The table includes all sources.'));
+    redraw=()=>{
+      chart(rows,visible,field);
+      if (!visible.length && selected!=='all') el('chart').append(note('No pairs for this group. Showing available station values.'));
+      if (visible.length && rows.some(r=>r.during)) el('chart').append(note('Shading marks targets during the episode. The table includes all sources.'));
+    };
+    redraw();
     host.replaceChildren();
     if (!keys.length) {
       host.append(note('No regional or saved forecast pairs for these hours and this cutoff. Missing values are never filled.'));
@@ -293,18 +308,28 @@ const microView = (() => {
     select.replaceChildren();
     events=limit.checkValidity()?Micro.episodes(db.signals,kind,+limit.value):[];
     for (const [i,e] of events.entries()) {
-      select.add(new Option(when(e.first)+' · '+e.n+' qualifying readings · peak '+value(e.peak),i));
+      select.add(new Option(when(e.first)+' · '+e.n+' readings',i));
       if (e.first===previous) select.value=i;
     }
     let timeline=byId('event-timeline');
     if (!timeline) {timeline=elt('div',null,'event-timeline');timeline.id='event-timeline';select.closest('.tools').after(timeline);}
+    const expanded=openSections(timeline);
     timeline.replaceChildren();
+    if (previous!=null && events.length && !events.some(e=>e.first===previous))
+      announceChange('That episode is unavailable. Showing the first matching episode.');
     for (const [i,e] of events.entries()) {
       const title=kind==='change'?(e.peak>0?'Rapid warming':'Rapid cooling'):rules[kind][0];
       const unit=['change','freeze','heat','cold'].includes(kind)?'°F':kind==='pressure'?' hPa':kind==='rain'?' in':' mph';
       const card=elt('details'), summary=elt('summary',title+' · '+when(e.first)+' · peak '+value(e.peak)+unit+(kind==='change'?'/hour':'')+' · '+e.n+' readings');
+      card.id='episode-'+kind+'-'+e.first;
+      card.open=expanded.has(card.id);
       card.append(summary,elt('p','First to last qualifying detection: '+Math.round((e.end-e.first)/60)+' minutes. Threshold and data-gap rules determine episode boundaries; this is not the duration of a proven weather system.','guide'));
-      const open=elt('button','Explore this episode');open.type='button';open.onclick=()=>{select.value=i;replay();el('replay').scrollIntoView({block:'start'});};card.append(open);timeline.append(card);
+      const open=elt('button','Explore this episode');open.type='button';open.id=card.id+'-open';open.onclick=()=>{
+        select.value=i;replay();
+        el('replay').tabIndex=-1;
+        el('replay').focus({preventScroll:true});
+        el('replay').scrollIntoView({block:'start'});
+      };card.append(open);timeline.append(card);
     }
     select.disabled=el('replay').hidden=!events.length;
     const n=db.signals[rules[kind][1]].length;
@@ -312,7 +337,7 @@ const microView = (() => {
     el('count').textContent=!limit.checkValidity()?limit.validationMessage:!n?'No eligible samples for this event type.':
       `${events.length} episodes in ${blocks} three-day blocks · ${n} eligible samples. Episodes can belong to the same weather system.`;
     if (events.length && !byId('events').hidden) replay();
-    else chartWidth=null;
+    else {chartWidth=null;redraw=null;}
   }
   function rule() {
     const key=el('kind').value,[,stream,label,limit,mode,field]=rules[key];
@@ -327,7 +352,7 @@ const microView = (() => {
   }
   function setup() {
     for (const k of Object.keys(sources))
-      el('peer').add(new Option(airport(k)?k+' · observed':['local','adaptive','v2'].includes(k)?name(k)+' · experimental':name(k),k));
+      el('peer').add(new Option(airport(k)?k+' · observed':k==='local'?name(k)+' · experimental':name(k),k));
     for (const [k,row] of Object.entries(rules)) el('kind').add(new Option(row[0],k));
     for (const [k,row] of Object.entries(fields)) {
       el('field').add(new Option(row.join(' · '),k));
@@ -340,15 +365,32 @@ const microView = (() => {
     el('retry').onclick=()=>{loaded=Symbol();load(currentStatus?.published_at);};
     rule();
   }
+  let requestedEvent;
+  function inspect(key,at) {
+    requestedEvent={key,at};
+    if (!db || loading) return;
+    requestedEvent=null;
+    const match=Micro.episodes(db.signals,key,rules[key][3]).findIndex(e=>e.first<=at && e.end>=at);
+    if (match<0) {
+      announceChange('That event is outside the available replay. Its summary remains in Insights.');
+      return;
+    }
+    el('episode').value='';
+    el('kind').value=key;
+    rule();
+    el('episode').value=match;
+    replay();
+  }
   async function load(published) {
-    if (loading) return;
+    if (loading) {pending=published;return;}
     if (db && loaded===published) {
       if (!byId('events').hidden && chartWidth!==el('chart').clientWidth) replay();
       return;
     }
     loading=true;
+    pending=published;
     const msg=el('message');
-    msg.textContent='Loading station history…';
+    if (!db) msg.textContent='Loading station history…';
     el('retry').hidden=true;
     try {
       const raw=await json('./data/microclimate.json');
@@ -361,19 +403,25 @@ const microView = (() => {
         const first=Object.keys(sources).find(k=>raw.hours.some(h=>Micro.pick(h[2].temperature_f,k)));
         if (first) el('peer').value=first;
       }
-      db=raw;
-      el('profile').hidden=el('events').hidden=false;
-      profile();
-      watch();
-      detect();
-      msg.textContent=(nowSeconds()-db.asOf>3600?'Stale archive · ':'')+(q.first?
-        `${span(q.first,db.asOf)} · ${q.complete} of ${q.days} sampled dates at least 80% complete · ${q.occupied} / ${q.expected} quarter hours · ${q.recovered} recovered readings · ${q.stuck} repeat flags · ${db.version}`:
-        'No observations in the past 90 days.');
-      loaded=published;
+      keepView(()=>{
+        db=raw;
+        el('profile').hidden=el('events').hidden=false;
+        profile();
+        watch();
+        detect();
+        msg.textContent=(nowSeconds()-db.asOf>3600?'Stale archive · ':'')+(q.first?
+          `${span(q.first,db.asOf)} · ${q.complete} of ${q.days} sampled dates at least 80% complete · ${q.occupied} / ${q.expected} quarter hours · ${q.recovered} recovered readings · ${q.stuck} repeat flags · ${db.version}`:
+          'No observations in the past 90 days.');
+        loaded=published;
+      });
     } catch {
       msg.textContent=db?'Update failed. Showing history from '+when(db.asOf)+' MT.':'History unavailable. The station journal is separate.';
       el('retry').hidden=false;
-    } finally { loading=false; }
+    } finally {
+      loading=false;
+      if (pending!==published) load(pending);
+      else if (requestedEvent && loaded===published) inspect(requestedEvent.key,requestedEvent.at);
+    }
   }
-  return {setup,load};
+  return {setup,load,inspect,resize:()=>redraw?.()};
 })();

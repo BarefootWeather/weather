@@ -173,11 +173,12 @@ const climateView = (() => {
   const year = key=>Number(key.slice(0,4));
   const display = (n,field)=>number(n)?value(n,wet(field)?3:['freeze','frost'].includes(field)?0:1):'—';
   const title = (field,site)=>field==='rain'?precip[site]:metrics[field][0];
-  let db, loading=false, loadedAt, page=0, inspectedDate, download;
+  let db, loading=false, loadedAt, page=0, inspectedDate, download, redraw, pending, needsRender=false;
   function choices(select, items) {
     const prior = select.value;
     select.replaceChildren(...items.map(([key,text])=>new Option(text,key)));
     if (items.some(([key])=>key===prior)) select.value=prior;
+    else if (prior && select.id!=='cl-year') announceChange('That climate choice is unavailable. Showing '+(select.selectedOptions[0]?.textContent || 'available records')+'.');
   }
   function eligible(site,field) {
     if (['air','dew','rh'].includes(field)) return site==='local';
@@ -206,6 +207,7 @@ const climateView = (() => {
     if (span==='season') { from=period(today,'season')[0]; grain='week'; }
     if (span==='last') { from=(year(today)-1)+'-01-01'; to=(year(today)-1)+'-12-31'; grain='month'; }
     if (span==='ytd') { from=year(today)+'-01-01'; grain='month'; }
+    page=0;
     inspectedDate=null;
     el('from').value=from;
     el('to').value=to;
@@ -282,6 +284,7 @@ const climateView = (() => {
     const plots=[graph(host,label,lines,times,false,{...opts,band:band?groups:null})];
     const slider=elt('input',null,'time-picker');
     slider.type='range';
+    slider.id='cl-inspection';
     slider.max=groups.length-1;
     slider.setAttribute('aria-label','Inspect climate periods');
     host.append(slider);
@@ -300,6 +303,7 @@ const climateView = (() => {
     if (compare && !groups.some(g=>g.paired)) host.append(elt('p','No matching dates for the comparison series.','guide'));
     function inspect(idx) {
       const i=Math.max(0,Math.min(groups.length-1,idx)), g=groups[i];
+      if (inspectedDate===g.from && tip.childElementCount) return;
       inspectedDate=g.from;
       slider.value=i;
       for (const plot of plots) plot.show(i);
@@ -322,6 +326,7 @@ const climateView = (() => {
     }
     slider.oninput=()=>inspect(Number(slider.value));
     const previous=groups.findIndex(g=>g.from===inspectedDate);
+    if (previous<0 && inspectedDate) announceChange('That climate period is unavailable. Showing the most recent period with data.');
     inspect(previous>=0?previous:groups.findLastIndex(g=>g.n));
   }
   function report(config,groups) {
@@ -341,17 +346,28 @@ const climateView = (() => {
       return row;
     });
     rows.reverse();
-    page=0;
+    if (page*12>=rows.length && page) {
+      page=Math.max(0,Math.ceil(rows.length/12)-1);
+      announceChange('There are fewer climate records. Showing the last available page.');
+    }
     function show() {
       host.replaceChildren();
       reportTable(host,'Climate periods',columns,rows.slice(page*12,page*12+12));
       if (rows.length<=12) return;
       const nav=elt('div',null,'quick-dates');
       const prev=elt('button','← Newer'),next=elt('button','Older →');
+      prev.id='cl-newer';
+      next.id='cl-older';
       prev.disabled=page===0;
       next.disabled=page*12+12>=rows.length;
-      prev.onclick=()=>{page--;show();host.querySelector('button:enabled')?.focus();};
-      next.onclick=()=>{page++;show();host.querySelectorAll('button:enabled')[0]?.focus();};
+      const turn=delta=>{
+        page+=delta;
+        show();
+        const button=el(delta>0?'older':'newer');
+        (button.disabled?host.querySelector('button:enabled'):button)?.focus({preventScroll:true});
+      };
+      prev.onclick=()=>turn(-1);
+      next.onclick=()=>turn(1);
       nav.append(prev,elt('span',`Page ${page+1} of ${Math.ceil(rows.length/12)}`),next);
       host.append(nav);
     }
@@ -388,7 +404,9 @@ const climateView = (() => {
   }
 
   function render() {
-    if (!db || byId('climate').hidden) return;
+    if (!db || byId('climate').hidden) {needsRender=true;return;}
+    needsRender=false;
+    redraw=null;
     const from=val('from'),to=val('to'),source=val('site'),field=val('field'),grain=val('grain');
     const years=val('compare')==='year'?year(from)-Number(val('year')):0;
     const compare=years?source:val('compare');
@@ -403,7 +421,8 @@ const climateView = (() => {
     const groups=aggregate(db,config);
     const items=groups.flatMap(g=>g.items);
     summary(config,items);
-    charts(config,groups);
+    redraw=()=>charts(config,groups);
+    redraw();
     const notes=['Average of daily high and low is (high + low) / 2. Period means weight each usable day equally. Partial periods show available dates only.'];
     if (compare) notes.push('The overlay uses only dates with both measurements. Matched columns use the same dates for both sites or years.');
     if (wet(field)) notes.push('Totals count available days only. Gaps make all later running sums partial. Select Brighton total precipitation and Monthly for NOAA normals.');
@@ -428,47 +447,79 @@ const climateView = (() => {
       host.append(elt('p',name+' · '+(at?'Retrieved '+when(at)+' MT':'Unavailable')+(failed?' · Refresh failed':'')));
     }
   }
+  let requestedDay;
+  function inspect(date,field) {
+    requestedDay={date,field};
+    if (!db || loading) return;
+    requestedDay=null;
+    el('site').value='local';
+    filters();
+    el('field').value=field;
+    el('grain').value='day';
+    el('from').value=el('to').value=date;
+    el('compare').value='';
+    page=0;
+    inspectedDate=date;
+    filters();
+    render();
+  }
   async function load(published) {
-    if (loading) return;
-    if (db && loadedAt===published) return render();
+    if (loading) {pending=published;return;}
+    if (db && loadedAt===published) {
+      const plot=el('plot'), chart=plot.querySelector('.series');
+      if (needsRender) render();
+      else if (chart && Math.abs(plot.clientWidth-chart.viewBox.baseVal.width)>1) redraw?.();
+      return;
+    }
     loading=true;
+    pending=published;
     const message=byId('climate-message');
-    message.textContent='Loading daily records…';
+    if (!db) message.textContent='Loading daily records…';
     byId('climate-retry').hidden=true;
     try {
       const raw=await json('./data/climate.json');
       const fresh=!db;
       if (!raw.asOf || raw.asOf>nowSeconds()+300) throw new Error('Invalid snapshot');
-      db=Climate.prepare(raw);
-      loadedAt=published;
-      const missing=['daily','monthly','brighton','fort'].filter(k=>!raw[k].length||db.checks[k]?.[1]);
-      message.textContent=(missing.length?'Some regional data are unavailable or outdated. See source coverage. ':'')+
-        (nowSeconds()-raw.asOf>86400?'Archive snapshot from '+when(raw.asOf)+' MT.':'');
-      byId('climate-ready').hidden=false;
-      const min=[...Object.values(db.sources)].map(m=>m.keys().next().value).filter(Boolean).sort()[0]||dayKey(raw.asOf);
-      for (const id of ['from','to']) {
-        el(id).min=period(min,'year')[0] < shift(dayKey(raw.asOf),-29) ? period(min,'year')[0] : shift(dayKey(raw.asOf),-29);
-        el(id).max=dayKey(raw.asOf);
-      }
-      inventory();
-      if (fresh) {
-        filters();
-        el('compare').value='brighton';
-        preset('30');
-      } else render();
+      keepView(()=>{
+        db=Climate.prepare(raw);
+        loadedAt=published;
+        const missing=['daily','monthly','brighton','fort'].filter(k=>!raw[k].length||db.checks[k]?.[1]);
+        message.textContent=(missing.length?'Some regional data are unavailable or outdated. See source coverage. ':'')+
+          (nowSeconds()-raw.asOf>86400?'Archive snapshot from '+when(raw.asOf)+' MT.':'');
+        byId('climate-ready').hidden=false;
+        const min=[...Object.values(db.sources)].map(m=>m.keys().next().value).filter(Boolean).sort()[0]||dayKey(raw.asOf);
+        for (const id of ['from','to']) {
+          el(id).min=period(min,'year')[0] < shift(dayKey(raw.asOf),-29) ? period(min,'year')[0] : shift(dayKey(raw.asOf),-29);
+          el(id).max=dayKey(raw.asOf);
+        }
+        inventory();
+        if (fresh) {
+          filters();
+          el('compare').value='brighton';
+          preset('30');
+        } else {filters();render();}
+      });
     } catch {
       message.textContent=db?'Could not refresh. Showing the archive from '+when(db.asOf)+' MT.':'Daily archive unavailable. The station journal is separate.';
       byId('climate-retry').hidden=false;
-    } finally {loading=false;}
+    } finally {
+      loading=false;
+      if (pending!==published) load(pending);
+      else if (requestedDay && loadedAt===published) inspect(requestedDay.date,requestedDay.field);
+    }
   }
   function switchView(climate) {
     const selected = climate===true ? 'climate' : climate===false ? 'journal' : climate;
-    for (const [key, id] of Object.entries({climate:'climate',journal:'station-log',profile:'microclimate',events:'events'})) {
+    for (const [key, id] of Object.entries({climate:'climate',insights:'insights',journal:'station-log',profile:'microclimate',events:'events'})) {
       byId(id).hidden=key!==selected;
       byId(key+'-link').setAttribute('aria-pressed',String(key===selected));
     }
     const micro = selected==='profile' || selected==='events';
     byId('mc-status').hidden=!micro;
+    if (selected==='insights') {
+      if (currentStatus || statusError) insightView.load(currentStatus?.published_at);
+      return;
+    }
     if (micro && (currentStatus || statusError)) microView.load(currentStatus?.published_at);
     else if (currentStatus) {
       if (climate) load(currentStatus.published_at);
@@ -479,6 +530,7 @@ const climateView = (() => {
     choices(el('grain'),Object.entries(grainNames));
     microView.setup();
     for (const id of ['profile','events']) byId(id+'-link').onclick=()=>switchView(id);
+    byId('insights-link').onclick=()=>switchView('insights');
     byId('journal-link').onclick=()=>switchView(false);
     byId('climate-link').onclick=()=>switchView(true);
     byId('climate-retry').onclick=()=>{loadedAt=null; load(currentStatus?.published_at);};
@@ -486,7 +538,11 @@ const climateView = (() => {
     for (const button of el('dates').querySelectorAll('button'))
       button.onclick=()=>preset(button.dataset.span);
     for (const id of ['site','field','grain','from','to','compare','year'])
-      el(id).onchange=()=>{inspectedDate=null;filters();render();};
+      el(id).onchange=()=>{
+        if (['grain','from','to'].includes(id)) {page=0;inspectedDate=null;}
+        filters();
+        render();
+      };
   }
-  return {setup,switchView,load};
+  return {setup,switchView,load,inspect,resize:()=>redraw?.()};
 })();
