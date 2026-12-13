@@ -9,7 +9,7 @@ const Micro = (() => {
   const sources = {
     'Erie Municipal':'Airport observation','Vance Brand':'Airport observation','Denver International':'Airport observation',
     nws:'NWS forecast', hrrr:'HRRR forecast', gfs:'GFS Global forecast', ifs:'IFS forecast',
-    blend:'Best Match blend', local:'Local bias correction', adaptive:'Local adaptive', v2:'Barefoot V2',
+    blend:'Best Match blend', local:'Bias-corrected NWS', adaptive:'Barefoot Forecast · active', v2:'Barefoot V2 · background',
   };
   const airport = key => sources[key]==='Airport observation';
   const name = key => airport(key) ? key+' obs.' : sources[key];
@@ -153,7 +153,7 @@ const microView = (() => {
       const rows=Object.entries(stats).map(([k,s])=>[fields[k].join(' · '),fmt(s.local,k),fmt(s.ref,k),
         s.n?diff(s.delta,k)+' '+unit(k):'—',s.n>=4?diff(s.lo,k)+' to '+diff(s.hi,k):'—',
         s.n+' / '+s.days,s.n?span(s.first,s.last):'—']);
-      reportTable(host,'Paired hourly medians',['Measurement','Ecowitt',name(key),'Median Δ','Middle half of Δ','Pairs / days','Dates'],rows);
+      reportTable(host,'Paired hourly medians',['Measurement','Ecowitt',name(key),'Median Δ','Typical range of differences','Pairs / days','Dates'],rows);
       host.append(note('Medians use matching hours only. Δ is the paired difference. Humidity differences use percentage points (pp).'));
       host.append(elt('h2','Day and night at Ecowitt'));
       const rate=(title,rows)=>{
@@ -293,8 +293,18 @@ const microView = (() => {
     select.replaceChildren();
     events=limit.checkValidity()?Micro.episodes(db.signals,kind,+limit.value):[];
     for (const [i,e] of events.entries()) {
-      select.add(new Option(when(e.start),i));
+      select.add(new Option(when(e.first)+' · '+e.n+' qualifying readings · peak '+value(e.peak),i));
       if (e.first===previous) select.value=i;
+    }
+    let timeline=byId('event-timeline');
+    if (!timeline) {timeline=elt('div',null,'event-timeline');timeline.id='event-timeline';select.closest('.tools').after(timeline);}
+    timeline.replaceChildren();
+    for (const [i,e] of events.entries()) {
+      const title=kind==='change'?(e.peak>0?'Rapid warming':'Rapid cooling'):rules[kind][0];
+      const unit=['change','freeze','heat','cold'].includes(kind)?'°F':kind==='pressure'?' hPa':kind==='rain'?' in':' mph';
+      const card=elt('details'), summary=elt('summary',title+' · '+when(e.first)+' · peak '+value(e.peak)+unit+(kind==='change'?'/hour':'')+' · '+e.n+' readings');
+      card.append(summary,elt('p','First to last qualifying detection: '+Math.round((e.end-e.first)/60)+' minutes. Threshold and data-gap rules determine episode boundaries; this is not the duration of a proven weather system.','guide'));
+      const open=elt('button','Explore this episode');open.type='button';open.onclick=()=>{select.value=i;replay();el('replay').scrollIntoView({block:'start'});};card.append(open);timeline.append(card);
     }
     select.disabled=el('replay').hidden=!events.length;
     const n=db.signals[rules[kind][1]].length;

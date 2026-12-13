@@ -121,7 +121,11 @@ function renderConditions(data) {
     const compass = 'N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW'.split(' ');
     return compass[Math.round(n / 22.5) % 16] + ' · ' + Math.round(n) + '°';
   });
-  show('pressure', data.pressure_hpa, n => rounded(n) + ' hPa');
+  byId('wind-direction-arrow').hidden=!Number.isFinite(data.wind_direction_deg);
+  byId('wind-direction-arrow').style.transform='rotate('+(data.wind_direction_deg || 0)+'deg)';
+  show('pressure', data.barometer_hpa, n => rounded(n) + ' hPa');
+  show('reported-pressure', data.pressure_hpa, n => rounded(n) + ' hPa · unverified reference');
+  byId('sea-level-pressure').textContent = 'Pending verification';
   show('pressure-change', data.change_3h_hpa, n => (n > 0 ? '+' : '') + value(n) + ' hPa');
   show('uv', data.uv_index, n => String(rounded(n)));
   show('solar', data.solar_wm2, n => rounded(n) + ' W/m²');
@@ -288,7 +292,7 @@ function renderLocalPredictions() {
   const errorUnit = metric === 'humidity_pct' ? 'percentage points' : unit;
   const adaptive = Boolean(experiment?.adaptive_enabled);
   const methodLabels = {local: 'Bias-corrected NWS', nws: 'NWS', persistence: 'Latest reading'};
-  byId('local-forecast-label').textContent = adaptive ? 'ADAPTIVE FORECAST' : 'LOCAL BLEND';
+  byId('local-forecast-label').textContent = 'BAREFOOT FORECAST';
   byId('local-unit').textContent = `(${unit})`;
   byId('local-mae-unit').textContent = `(${errorUnit})`;
   const outlook = byId('local-outlook');
@@ -304,7 +308,7 @@ function renderLocalPredictions() {
     outlook.append(row);
   }
   byId('local-issued').textContent = future.length
-    ? `${adaptive ? 'Adaptive forecast' : 'Experiment v1'} · Saved ${when(experiment.last_issued_at)}. All predictions use inputs available at that time.`
+    ? `Barefoot Forecast · ${adaptive ? 'adaptive method' : 'original method'} · Saved ${when(experiment.last_issued_at)}. All predictions use inputs available at that time.`
     : 'Waiting for fresh station readings and NWS forecasts for this measurement. Predictions pause when either input is too old.';
   if (statusError) byId('local-issued').textContent += ' We couldn’t refresh these results; showing the last loaded data.';
   const learning = experiment?.learning;
@@ -329,15 +333,15 @@ function renderLocalPredictions() {
   const score = experiment?.accuracy?.[mode]?.[metric]?.[horizon];
   const hours = score?.matched_hours || 0;
   const methods = score?.methods || [
-    ...(adaptive && mode === 'recorded' ? [{label: 'Adaptive forecast · experimental', mae: null}] : []),
-    {label: 'Local blend · experimental', mae: null}, {label: 'NWS', mae: null},
+    ...(adaptive && mode === 'recorded' ? [{method:'adaptive',label: 'Barefoot Forecast · active', mae: null}] : []),
+    {label: 'Bias-corrected NWS', mae: null}, {label: 'NWS', mae: null},
     {label: 'Latest station reading', mae: null},
   ];
   const body = byId('local-accuracy');
   body.replaceChildren();
   for (const method of methods) {
     const row = elt('tr');
-    row.append(elt('td', method.label), elt('td', value(method.mae, 2)), elt('td', hours));
+    row.append(elt('td', method.method==='adaptive'?'Barefoot Forecast · active':method.label), elt('td', value(method.mae, 2)), elt('td', hours));
     body.append(row);
   }
   byId('local-score-note').textContent = mode === 'legacy' && metric === 'dew_point_f'
@@ -793,17 +797,19 @@ function outingIssue(row, gustLimit, dry) {
 }
 function hourOutlook(p) {
   const row = p.outing;
-  if (!row) return '';
   const parts = [];
-  if (fullReport(row, 'gust_mph')) parts.push('peak gust forecast ' + rounded(row.gust_mph.max) + ' mph');
-  if (fullReport(row, 'precip_in') && fullReport(row, 'rain_in')) {
+  const official=officialHours().find(r=>r.at===p.at);
+  if (official?.condition_code!=null) parts.push('NWS: '+weatherLabels[official.condition_code]);
+  if (official) parts.push(Number.isFinite(official.pop_pct)?value(official.pop_pct,0)+'% NWS precipitation chance':'NWS precipitation chance unavailable');
+  if (row && fullReport(row, 'gust_mph')) parts.push('peak gust forecast ' + rounded(row.gust_mph.max) + ' mph');
+  if (row && fullReport(row, 'precip_in') && fullReport(row, 'rain_in')) {
     const amount = Math.max(row.precip_in.max, row.rain_in.max);
     parts.push(amount ? 'up to ' + (amount < 0.001 ? '<0.001' : value(amount, 3)) + ' in of precipitation'
-      : 'no precipitation forecast');
+      : '0 in modeled accumulation; precipitation chance is separate');
   }
   return parts.length ? clockText(p.at) + ' to ' + clockText(p.at + 3600) + ' · ' + parts.join(' · ') : '';
 }
-function matchingHours(hours, minTemp, maxWind, gustLimit, dry, maxTemp = Infinity, daylight = false) {
+function matchingHours(hours, minTemp, maxWind, gustLimit, dry, maxTemp = Infinity, daylight = false, popLimit = NaN) {
   const complete = hours.filter((p) => [p.t, p.w, p.nt, p.nw].every(Number.isFinite));
   // Compare the tenths shown on the timeline, including at a threshold.
   const meets = (temp, wind) => rounded(temp) >= minTemp && rounded(temp) <= maxTemp && rounded(wind) < maxWind;
@@ -814,6 +820,11 @@ function matchingHours(hours, minTemp, maxWind, gustLimit, dry, maxTemp = Infini
       limits.push(p.daylight === false ? 'Outside daylight for some or all of the hour.' : 'Daylight estimate unavailable.');
     if (Number.isFinite(gustLimit)) limits.push(outingIssue(p.outing, gustLimit, false));
     if (dry) limits.push(outingIssue(p.outing, NaN, true));
+    if (Number.isFinite(popLimit)) {
+      const chance=officialHours().find(r=>r.at===p.at)?.pop_pct;
+      if (!Number.isFinite(chance)) limits.push('NWS precipitation probability is unavailable.');
+      else if (chance>popLimit) limits.push('NWS precipitation chance '+chance+'% exceeds your limit.');
+    }
     return limits.filter(Boolean).join(' ');
   };
   const explain = (p) => {
@@ -964,7 +975,7 @@ function selectPoint(index) {
     (s, i) => (s.className = i === position ? 'stop active' : 'stop'),
   );
   byId('reading-source').textContent = areaView ? (p.model || 'Area') + ' forecast'
-    : p.forecast ? 'Experimental local forecast' : p.missing ? 'Gap' : currentStatus?.mode === 'demo' ? 'Demo'
+    : p.forecast ? 'Barefoot Forecast · experimental' : p.missing ? 'Gap' : currentStatus?.mode === 'demo' ? 'Demo'
     : p.at && p.at !== currentStatus?.latest?.observed_at ? 'Ecowitt archive' : 'Ecowitt station';
   byId('when').textContent = p.at ? when(p.at) : 'Mountain time';
   const atStation = !areaView && !p.forecast && !p.missing && p.at === currentStatus?.latest?.observed_at;
@@ -975,7 +986,7 @@ function selectPoint(index) {
   byId('deg').textContent = rounded(p.t);
   byId('wind').textContent = rounded(p.w) + ' mph wind';
   byId('rh').textContent = value(p.h, 0) + '% humidity';
-  const [title, note] = describe(p);
+  const [title, note] = (atStation && weatherBriefing()) || describe(p);
   byId('story').textContent = title;
   byId('note').textContent = note;
   byId('hour-outlook').textContent = hourOutlook(p);
@@ -1041,8 +1052,8 @@ function loadActivity() {
     const saved = JSON.parse(localStorage.getItem('barefoot-' + key));
     if (
       Array.isArray(saved) &&
-      (saved.length === 2 || ([4, 6].includes(saved.length) && typeof saved[3] === 'boolean')) &&
-      (saved.length !== 6 || (typeof saved[5] === 'boolean' &&
+      (saved.length === 2 || ([4, 6, 7].includes(saved.length) && typeof saved[3] === 'boolean')) &&
+      (![6,7].includes(saved.length) || (typeof saved[5] === 'boolean' &&
         Array.from(byId('max-temp').options).some(o => o.value === saved[4]))) &&
       saved.slice(0, 3).every((v, i) => Array.from(byId(['temp', 'limit', 'gust'][i]).options).some((o) => o.value === v))
     )
@@ -1053,6 +1064,7 @@ function loadActivity() {
   byId('dry').checked = pair[3] || false;
   byId('max-temp').value = pair[4] ?? (key === 'walk' ? '85°F' : '80°F');
   byId('daylight').checked = pair[5] || false;
+  byId('pop-limit').value = pair[6] || '';
   renderPlan();
 }
 function renderPlan() {
@@ -1070,7 +1082,7 @@ function renderPlan() {
     return;
   }
   const { complete, matches, split, blocked, explain } =
-    matchingHours(available, min, limit, gust, dry, max, byId('daylight').checked);
+    matchingHours(available, min, limit, gust, dry, max, byId('daylight').checked, parseInt(byId('pop-limit').value));
   const excluded = byId('excluded');
   excluded.replaceChildren();
   for (const point of available) {
@@ -1333,13 +1345,63 @@ let frame;
 const units = {
   temperature_f: ['Temperature', '°F'], dew_point_f: ['Dew point', '°F'],
   humidity_pct: ['Humidity', '%'], wind_mph: ['Wind speed', 'mph'], gust_mph: ['Gusts', 'mph'],
-  pressure_hpa: ['Relative pressure', 'hPa'], solar_wm2: ['Solar radiation', 'W/m²'],
+  pressure_hpa: ['Reported relative pressure · unverified', 'hPa'], barometer_hpa: ['Station pressure', 'hPa'], solar_wm2: ['Solar radiation', 'W/m²'],
   uv_index: ['UV index', 'index'], rain_daily_in: ['Rain today', 'in'], rain_rate_in_hr: ['Rain rate', 'in/hr'],
   wind_direction_deg: ['Wind direction', '°'], feels_like_f: ['Feels like', '°F'],
 };
 const HOUR = 3600;
 const dayFormat = new Intl.DateTimeFormat('sv-SE', {timeZone: zone, year:'numeric', month:'2-digit', day:'2-digit'});
 const dayKey = t => dayFormat.format(t * 1000);
+const weatherLabels=['Clear','Mostly clear','Partly cloudy','Cloudy','Fog','Drizzle','Rain','Snow','Freezing rain','Ice pellets','Thunderstorms'];
+const nextDay = key => {const d=new Date(key+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
+function officialHours() {
+  const now=nowSeconds(), weather=currentStatus?.forecast_weather;
+  if (weather?.hours?.length) return weather.hours.filter(r=>r.at>now && 0<=now-r.saved && now-r.saved<=8*HOUR);
+  return (currentStatus?.observatory?.forecasts?.find(s=>s.name==='NWS')?.points || [])
+    .filter(([at,saved,t])=>at>now && now-saved>=0 && now-saved<=8*HOUR && Number.isFinite(t))
+    .map(([at,saved,temperature_f,,,wind_mph])=>({at,saved,temperature_f,wind_mph}));
+}
+function weatherBriefing() {
+  const hours=officialHours(), now=nowSeconds(), today=dayKey(now), tomorrow=nextDay(today);
+  const early=mountainParts(now).hour<9;
+  const night=hours.filter(r=>Number.isFinite(r.temperature_f) && (early?dayKey(r.at)===today && mountainParts(r.at).hour<=9:
+    (dayKey(r.at)===today && mountainParts(r.at).hour>=18) || (dayKey(r.at)===tomorrow && mountainParts(r.at).hour<=9)));
+  if (!night.length) return null;
+  const low=night.reduce((a,b)=>a.temperature_f<b.temperature_f?a:b), high=hours.filter(r=>dayKey(r.at)===tomorrow && Number.isFinite(r.temperature_f))
+    .reduce((best,r)=>!best || r.temperature_f>best.temperature_f?r:best,null);
+  const current=currentStatus.latest || {}, prior=nearest((currentStatus.history || []).map(r=>({at:r.observed_at,v:r.temperature_f})),current.observed_at-HOUR);
+  const trend=isFresh(current.observed_at,now) && prior && Math.abs(prior.at-(current.observed_at-HOUR))<=720 && Number.isFinite(prior.v) && Number.isFinite(current.temperature_f)?
+    'The station is '+value(Math.abs(current.temperature_f-prior.v))+'°F '+(current.temperature_f>=prior.v?'warmer':'cooler')+' than an hour ago. ':'';
+  return [low.temperature_f<=32?(early?'A cold morning ahead':'A cold night ahead'):'Your local weather outlook',
+    trend+'Available NWS hours put the '+(early?'morning':'overnight')+' low near '+value(low.temperature_f)+'°F at '+when(low.at)+' MT.'+
+    (high?' Tomorrow’s available high is '+value(high.temperature_f)+'°F.':'')];
+}
+function landscapeLight(at,edges) {
+  if (!Number.isFinite(at) || !edges?.length) return null;
+  const previous=edges.filter(([t])=>t<=at).at(-1), next=edges.find(([t])=>t>at);
+  if (!previous && !next) return null;
+  const day=previous?previous[1]:!next[1];
+  if (day) return 0;
+  const minutes=Math.min(previous?(at-previous[0])/60:Infinity,next?(next[0]-at)/60:Infinity);
+  return Math.min(6,2+Math.floor(minutes/45));
+}
+function renderWeatherContext(extra) {
+  const now=nowSeconds(), skies=(extra?.stations || []).filter(s=>s.sky && s.sky[0]<=now && now-s.sky[0]<=2*HOUR);
+  const nearby=skies.sort((a,b)=>b.sky[0]-a.sky[0])[0], first=officialHours()[0];
+  byId('sky-summary').textContent=nearby?'Nearby sky: '+weatherLabels[nearby.sky[1]]+' · NWS observation at '+nearby.name+' · '+when(nearby.sky[0])+' MT ('+Math.floor((now-nearby.sky[0])/60)+' min old).':
+    'Current sky is not measured at this station.'+(first?.condition_code!=null?' Next NWS hour: '+weatherLabels[first.condition_code]+' at '+clockText(first.at)+'.':'');
+  const report=currentStatus?.local_predictions;
+  byId('forecast-identity').textContent='Barefoot Forecast · active '+(report?.adaptive_enabled?'adaptive method':'local method')+
+    (report?.last_issued_at?' · Generated '+when(report.last_issued_at)+' MT':' · Awaiting a fresh issue')+'. NWS is the official benchmark; V2 is a background experiment.';
+  const host=byId('temperature-trend'), samples=(currentStatus.history || []).filter(r=>r.observed_at>=now-24*HOUR && r.observed_at<=now && Number.isFinite(r.temperature_f));
+  host.replaceChildren(elt('h3','Temperature · available readings over 24 hours'));
+  if (samples.length<2) return host.append(elt('p','Not enough recent readings for a temperature trend.','guide'));
+  const [lo,hi]=extent(samples.map(r=>r.temperature_f)), chart=svg('svg',{viewBox:'0 0 600 100',role:'img','aria-label':'Observed temperature over the last 24 hours; breaks mark gaps over 30 minutes.'});
+  const x=t=>10+580*(t-(now-24*HOUR))/(24*HOUR),y=t=>85-70*(t-lo)/Math.max(1,hi-lo);
+  const line=samples.map((r,i)=>(i && r.observed_at-samples[i-1].observed_at<=1800?'L':'M')+x(r.observed_at)+','+y(r.temperature_f)).join(' ');
+  chart.append(svg('path',{d:line,fill:'none',stroke:'#236558','stroke-width':2}));
+  host.append(chart,elt('p',samples.length+' readings · observed range '+value(lo)+'–'+value(hi)+'°F. Missing periods are not filled.','guide'));
+}
 const daysOf = rows => {
   const groups = new Map();
   for (const row of rows) {
@@ -1377,6 +1439,7 @@ function reportTable(parent, caption, columns, rows) {
 }
 
 function displayDashboard(extra) {
+  renderWeatherContext(extra);
   const now = nowSeconds();
   const alert = extra?.alerts;
   const active = (alert?.events || []).filter(([, end]) => end > now);
@@ -1395,16 +1458,15 @@ function displayDashboard(extra) {
   const today = dayKey(now);
   const temps = (extra?.today || []).filter(([at]) => dayKey(at) === today).map(([,temp])=>temp);
   const [low, high] = extent(temps);
-  if (low != null) strip.append(elt('span', `Today · High ${value(high)}° / Low ${value(low)}°`));
+  if (low != null) strip.append(elt('span', `Observed today · High ${value(high)}° / Low ${value(low)}°`));
   for (const [time, rises] of extra?.sun || []) {
     if (dayKey(time) === today) strip.append(elt('span', (rises ? 'Sunrise ≈ ' : 'Sunset ≈ ') + clockText(time)));
   }
   const daily = byId('daily');
   const expanded = daily.querySelector('details')?.open;
   daily.replaceChildren();
-  const nws = extra?.forecasts.find(m => m.name === 'NWS');
-  const rows = (nws?.points || []).filter(([t,saved,temp]) => t > now && now-saved <= 8*HOUR && Number.isFinite(temp))
-    .map(([at,saved,t,,,wind]) => ({at,saved,t,wind}));
+  const nws = extra?.forecasts?.find(m => m.name === 'NWS');
+  const rows = officialHours().filter(r=>Number.isFinite(r.temperature_f)).map(r=>({...r,t:r.temperature_f,wind:r.wind_mph}));
   byId('nws-asof').textContent = 'NWS · Firestone hourly forecast' +
     (rows.length ? ' · Saved ' + when(rows[0].saved) : '') +
     (nws?.failed || statusError ? ' · Update failed' : '');
@@ -1415,8 +1477,10 @@ function displayDashboard(extra) {
   const [min,max] = extent(rows.map(r => r.t));
   const outlook = elt('details',null,'official-hours');
   outlook.append(elt('summary','Hourly NWS outlook · Next 24 hours'));
-  const hourly = rows.filter(r=>r.at<=now+24*HOUR).map(r=>[when(r.at),value(r.t),value(r.wind),when(r.saved)]);
-  if (hourly.length) reportTable(outlook,'Hourly NWS forecast',['Valid · MT','Temperature °F','Wind mph','Saved · MT'],hourly);
+  const chance=r=>Number.isFinite(r.pop_pct)?value(r.pop_pct,0)+'%':'Unavailable';
+  const condition=r=>r.condition_code==null?'Conditions unavailable':weatherLabels[r.condition_code];
+  const hourly = rows.filter(r=>r.at<=now+24*HOUR).map(r=>[when(r.at),value(r.t),condition(r),chance(r),value(r.wind),when(r.saved)]);
+  if (hourly.length) reportTable(outlook,'Hourly NWS forecast',['Valid · MT','Temperature °F','Weather','Chance of precipitation','Wind mph','Saved · MT'],hourly);
   for (const [date, group] of [...daysOf(rows)].slice(0,7)) {
     const [lo,hi] = extent(group.map(r => r.t));
     const wind = Math.max(...group.map(r => r.wind).filter(Number.isFinite));
@@ -1429,9 +1493,27 @@ function displayDashboard(extra) {
     line.append(elt('b', date === today ? 'Rest of today' : dateText(group[0].at)),
       elt('span', Math.round(lo)+'°'), band, elt('strong', Math.round(hi)+'°'),
       elt('span', Number.isFinite(wind) ? 'Wind to '+rounded(wind)+' mph' : 'Wind —'), elt('small', group.length+' hr'));
+    const codes=[...new Set(group.map(r=>r.condition_code).filter(n=>n!=null))], wet=codes.filter(n=>n>=5);
+    const weather=wet.length?wet.map(n=>weatherLabels[n]).join(' / ')+' possible':codes.map(n=>weatherLabels[n]).join(' / ');
+    const probabilities=group.map(r=>r.pop_pct).filter(Number.isFinite);
+    const context=elt('p',(weather || 'Weather unavailable')+' · '+
+      (probabilities.length?'Available hourly precipitation chances reach '+value(Math.max(...probabilities),0)+'%':'Precipitation chance unavailable'),'day-weather');
+    line.append(context);
     daily.append(line);
   }
   daily.append(elt('p','Low and high in °F across available future hours. Short days show partial ranges.','guide'));
+  const amounts=currentStatus?.forecast_weather?.amounts || [];
+  const amountDetails=elt('details',null,'official-hours');
+  amountDetails.append(elt('summary','NWS rain, snow and ice amounts · forecast periods'));
+  const weather=currentStatus?.forecast_weather;
+  amountDetails.append(elt('p','NWS forecast grid'+(weather?.generated?' · Generated '+when(weather.generated)+' MT':'')+
+    (weather?.saved?' · Saved '+when(weather.saved)+' MT':''),'guide'));
+  const names={liquid_equivalent:'Precipitation · liquid equivalent',snow_depth:'New snow accumulation',ice:'Ice accumulation'};
+  if (amounts.length) reportTable(amountDetails,'NWS accumulation forecast',['Measurement','Amount · in','From · MT','Through · MT'],
+    amounts.filter(r=>r.end_at>now).map(r=>[names[r.kind],value(r.amount_in,2),when(r.start_at),when(r.end_at)]));
+  else amountDetails.append(elt('p','NWS accumulation amounts are not available in this snapshot. Zero modeled accumulation is not zero precipitation probability.','guide'));
+  amountDetails.append(elt('p','Amounts apply to each full displayed interval, which may span several hours or cross midnight. Snow is depth; precipitation is liquid equivalent. Do not add overlapping periods or interpret hourly probability as a daily probability.','guide'));
+  daily.append(amountDetails);
   if (hourly.length) {
     outlook.open = !!expanded;
     daily.append(outlook);
@@ -1443,7 +1525,7 @@ const seriesStyle = [
   ['#194f94','9 4'], ['#834281','7 3 2 3'], ['#526122','4 3'], ['#93551c','12 4'],
   ['#35737a','10 3 2 3'], ['#a92a42','2 4'],
 ];
-const enabled = new Set(['Ecowitt','Erie Municipal','NWS','Barefoot']);
+const enabled = new Set(['Ecowitt','Erie Municipal','NWS','Barefoot Forecast']);
 const nearest = (list, time) => list.reduce((a,b) =>
   !a || Math.abs(b.at-time) < Math.abs(a.at-time) ? b : a, null);
 function sourceLines(metric) {
@@ -1459,8 +1541,8 @@ function sourceLines(metric) {
     list.push({name:row.name, kind, failed:row.failed, forecast:!row.network,
       points:row.points.map(p => ({at:p[0], saved:p[1], v:idx < 0 ? null : p[idx+2]}))});
   }
-  list.push({name:'Barefoot',kind:'Experimental prediction',forecast:true,failed:health('Local predictions'),points:bare});
-  return list.map((s,i) => ({...s,color:seriesStyle[i][0], dash:seriesStyle[i][1],
+  list.push({name:'Barefoot Forecast',kind:'Experimental prediction',forecast:true,failed:health('Local predictions'),points:bare});
+  return list.map((s,i) => ({...s,color:seriesStyle[i][0], dash:s.forecast?(s.name==='Barefoot Forecast'?'10 3 2 3':'6 4'):null,
     points:s.points.filter(p => Number.isFinite(p.v)).sort((a,b) => a.at-b.at)}));
 }
 
@@ -1477,6 +1559,15 @@ function sourceControls(lines) {
   group.open = sourcesExpanded ?? (window.innerWidth > 760);
   group.append(elt('summary', 'Choose sources · '+lines.filter(s=>enabled.has(s.name)).length+' selected'));
   group.addEventListener('toggle',()=>{ if (group.isConnected) sourcesExpanded = group.open; });
+  const presets=elt('div',null,'source-presets');
+  for (const [label,accept] of [
+    ['Nearby stations',s=>!s.forecast],['Official forecasts',s=>['Ecowitt','NWS','NOAA HRRR','NOAA GFS Global'].includes(s.name)],
+    ['Global models',s=>['Ecowitt','NOAA GFS Global','ECMWF IFS'].includes(s.name)],
+    ['Local forecast',s=>['Ecowitt','Barefoot Forecast','NWS'].includes(s.name)],['All forecasts',s=>s.forecast || s.name==='Ecowitt'],
+  ]) {const button=elt('button',label);button.type='button';button.onclick=()=>{
+    enabled.clear();lines.filter(accept).forEach(s=>enabled.add(s.name));renderExplorer('comparison');
+  };presets.append(button);}
+  group.append(presets);
   for (const forecast of [false,true]) {
     const set = elt('fieldset');
     set.append(elt('legend',forecast ? 'Forecasts & predictions' : 'Station observations'));
@@ -1498,10 +1589,219 @@ function sourceControls(lines) {
   return group;
 }
 
+// Insights use the same exported readings and saved cohorts as their linked views.
+function weatherInsights(extra, now=nowSeconds()) {
+  const out=[], recent=(currentStatus?.history || []).filter(r=>r.observed_at<=now && r.observed_at>=now-24*HOUR);
+  let peak;
+  for (const r of recent) {
+    const before=nearest(recent.map(p=>({at:p.observed_at,v:p.temperature_f})),r.observed_at-HOUR);
+    if (!before || Math.abs(r.observed_at-before.at-HOUR)>600 || !Number.isFinite(r.temperature_f) || !Number.isFinite(before.v)) continue;
+    const window=recent.filter(p=>p.observed_at>=before.at && p.observed_at<=r.observed_at);
+    if (window.some((p,i)=>i && p.observed_at-window[i-1].observed_at>1800)) continue;
+    const delta=r.temperature_f-before.v;
+    if (Math.abs(delta)>=8 && (!peak || Math.abs(delta)>Math.abs(peak.delta))) peak={delta,at:r.observed_at,start:before.at};
+  }
+  if (peak) out.push(['Rapid '+(peak.delta>0?'warming':'cooling'),
+    'Temperature '+(peak.delta>0?'rose':'fell')+' '+value(Math.abs(peak.delta))+'°F over '+Math.round((peak.at-peak.start)/60)+' minutes, ending '+when(peak.at)+' MT.','#events']);
+  const stations=extra?.stations || [], field=extra?.fields?.indexOf('temperature_f');
+  const matches=[];
+  if (field>=0) for (const s of stations) {
+    const p=s.points.filter(p=>p[0]<=now && now-p[0]<=2*HOUR && Number.isFinite(p[field+2])).at(-1);
+    const ref=p && nearest(recent.map(r=>({at:r.observed_at,v:r.temperature_f})),p[0]);
+    if (ref && Math.abs(ref.at-p[0])<=720 && Number.isFinite(ref.v)) matches.push({s,p,ref,delta:p[field+2]-ref.v});
+  }
+  matches.sort((a,b)=>Math.abs(a.delta)-Math.abs(b.delta));
+  if (matches.length) {
+    const {s,p,ref,delta}=matches[0];
+    out.push(['Closest regional temperature',s.name+' was '+signed(delta)+'°F from Ecowitt at '+when(p[0])+' MT, matched to '+when(ref.at)+'. This describes one observation pair.','#comparison',
+      {source:s.name,metric:'temperature_f',range:'1'}]);
+  }
+  const wi=extra?.fields?.indexOf('wind_mph'), erie=stations.find(s=>s.name==='Erie Municipal'), pairs=[], seen=new Set();
+  if (wi>=0 && erie) for (const p of erie.points.filter(p=>p[0]>=now-7*24*HOUR && p[0]<=now && Number.isFinite(p[wi+2]))) {
+    const ref=nearest((currentStatus.history || []).map(r=>({at:r.observed_at,v:r.wind_mph})),p[0]), hour=Math.floor(p[0]/HOUR);
+    if (ref && Math.abs(ref.at-p[0])<=720 && Number.isFinite(ref.v) && !seen.has(hour)) {seen.add(hour);pairs.push({at:p[0],delta:ref.v-p[wi+2]});}
+  }
+  if (pairs.length>=12) {
+    const sorted=pairs.map(p=>p.delta).sort((a,b)=>a-b), n=sorted.length, median=(sorted[Math.floor((n-1)/2)]+sorted[Math.floor(n/2)])/2;
+    if (Math.abs(median)>=3) out.push(['Local wind difference',
+      'Ecowitt minus Erie had a median difference of '+signed(median)+' mph across '+n+' matched hours on '+new Set(pairs.map(p=>dayKey(p.at))).size+' dates in the available past week. Exposure and averaging may differ; this does not establish a persistent pattern.','#comparison',
+      {source:'Erie Municipal',metric:'wind_mph',range:'7'}]);
+  }
+  const score=currentStatus?.local_predictions?.accuracy?.recorded?.temperature_f?.['0-1'];
+  const methods=score?.methods || [], ours=methods.find(m=>m.method==='adaptive'), nws=methods.find(m=>m.method==='nws'), last=methods.find(m=>m.method==='persistence');
+  if (score?.matched_hours && [ours,nws,last].every(m=>Number.isFinite(m?.mae))) out.push(['Saved forecast performance',
+    'For temperature up to one hour ahead, Barefoot averaged a '+value(ours.mae,2)+'°F miss, NWS '+value(nws.mae,2)+'°F and persistence '+value(last.mae,2)+'°F over the same '+score.matched_hours+' hours. This saved cohort uses different rules from strict verification.','#lab']);
+  const q=extra?.coverage;
+  if (q) out.push(['Collection and sensor quality',q.occupied+' of '+q.expected+' collection intervals contain readings. '+
+    (q.timestamp_missing?.gust_mph?q.timestamp_missing.gust_mph+' gust values have no sensor timestamp and are excluded from analysis.':'Sensor completeness and range checks are evaluated separately.'),'#updates']);
+  return out;
+}
+function displayInsights(extra) {
+  const host=byId('insights-list');
+  host.replaceChildren();
+  for (const [heading,text,href,selection] of weatherInsights(extra)) {
+    const card=elt('article'), link=elt('a','Explore the evidence →');link.href=href;
+    if (selection) link.onclick=()=>{
+      enabled.clear();enabled.add('Ecowitt');enabled.add(selection.source);
+      byId('comparison-field').value=selection.metric;byId('comparison-range').value=selection.range;
+      byId('comparison-period').value='history';byId('comparison-reading-mode').value='matched';
+    };
+    card.append(elt('h3',heading),elt('p',text),link);host.append(card);
+  }
+  if (!host.children.length) host.append(elt('p','More recent matched readings are needed before local insights can be shown.','guide'));
+}
+
+// Public network locations only. Ecowitt is intentionally placed at town center.
+// NWS station metadata: api.weather.gov/stations/{id}; CoAgMET: station/index.
+const mapSites=[
+  ['Ecowitt',40.11248,-104.93664,null,0],
+  ['Erie Municipal',40.01169,-105.05033,1564,14.3],
+  ['Vance Brand',40.16115,-105.16042,1541,20.5],
+  ['Denver International',39.84658,-104.65622,1647,37.9],
+  ['Fort Lupton',40.0011,-104.8490,1541,14.4],
+  ['Peckham',40.3125,-104.7270,1433,28.5],
+];
+const radarService='https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows';
+let stationMap, radarRequest=0;
+const mapState={step:96,selected:'Ecowitt',bounds:[-105.32,39.72,-104.48,40.43],timer:null,radarAt:null,radarVisible:false};
+function mapReadings(at) {
+  const extra=currentStatus?.observatory, fields=extra?.fields || [];
+  return mapSites.map(([name,lat,lon,elevation,distance])=>{
+    const local=name==='Ecowitt', rows=local?(currentStatus?.history || []).map(r=>({at:r.observed_at,temp:r.temperature_f,wind:r.wind_mph,direction:r.wind_direction_deg})):
+      (extra?.stations.find(s=>s.name===name)?.points || []).map(p=>({at:p[0],temp:p[fields.indexOf('temperature_f')+2],wind:p[fields.indexOf('wind_mph')+2],
+        direction:fields.includes('wind_direction_deg')?p[fields.indexOf('wind_direction_deg')+2]:null}));
+    const reading=rows.filter(r=>r.at<=at).at(-1), stale=reading && at-reading.at>(local?1200:2*HOUR);
+    const ref=reading && nearest((currentStatus?.history || []).filter(r=>r.observed_at<=at).map(r=>({at:r.observed_at,v:r.temperature_f})),reading.at);
+    const delta=reading && Number.isFinite(reading.temp) && Number.isFinite(ref?.v) && Math.abs(ref.at-reading.at)<=720?reading.temp-ref.v:null;
+    return {name,lat,lon,elevation,distance,reading,stale,delta,ref};
+  });
+}
+function stopMapReplay() {
+  if (mapState.timer) clearInterval(mapState.timer);
+  mapState.timer=null;
+  if (byId('map-play')) byId('map-play').textContent='Play 24-hour replay';
+}
+function mapBounds(action) {
+  let [west,south,east,north]=mapState.bounds, dx=east-west,dy=north-south;
+  if (action==='reset') mapState.bounds=[-105.32,39.72,-104.48,40.43];
+  else if (action==='in' || action==='out') {
+    const scale=action==='in'?.7:1.4, width=Math.max(.14,Math.min(3,dx*scale)),height=width*.71/.84;
+    const cx=(west+east)/2,cy=(south+north)/2;mapState.bounds=[cx-width/2,cy-height/2,cx+width/2,cy+height/2];
+  } else {
+    const x=action==='east'?dx*.25:action==='west'?-dx*.25:0, y=action==='north'?dy*.25:action==='south'?-dy*.25:0;
+    if (west+x>=-107 && east+x<=-103 && south+y>=38 && north+y<=42) mapState.bounds=[west+x,south+y,east+x,north+y];
+  }
+  renderStationMap();
+}
+function renderStationMap() {
+  if (!stationMap || !currentStatus) return;
+  if (mapState.radarVisible && mapState.radarAt) {
+    const age=Math.max(0,Math.floor((Date.now()-Date.parse(mapState.radarAt))/60000));
+    byId('radar-status').textContent='NWS reflectivity · '+when(Date.parse(mapState.radarAt)/1000)+' MT · '+age+' min old. '+
+      (age>=120?'Stale scan. Refresh before interpreting conditions. ':age>=15?'Delayed scan. ':'')+
+      'Radar stays at this scan during station replay; it is not historical radar.';
+  }
+  const end=Math.min(nowSeconds(),currentStatus.published_at), at=end-(96-mapState.step)*900;
+  byId('map-time').textContent=(mapState.step===96?'Latest snapshot · ':'Replay · ')+when(at)+' MT';
+  byId('map-slider').value=mapState.step;
+  const rows=mapReadings(at), [west,south,east,north]=mapState.bounds;
+  const x=lon=>800*(lon-west)/(east-west), y=lat=>530*(north-lat)/(north-south);
+  const plot=svg('svg',{viewBox:'0 0 800 530',role:'group','aria-label':'Regional station map. Use station buttons or the station selector to inspect readings.'});
+  plot.append(svg('rect',{x:0,y:0,width:800,height:530,fill:'#e6e6d5'}));
+  if (mapState.radarVisible && mapState.radarAt) {
+    const params=new URLSearchParams({service:'WMS',version:'1.1.1',request:'GetMap',layers:'conus_bref_qcd',styles:'',srs:'EPSG:4326',
+      bbox:mapState.bounds.join(','),width:'800',height:'530',format:'image/png',transparent:'true',time:mapState.radarAt});
+    const layer=svg('image',{href:radarService+'?'+params,width:800,height:530,opacity:.8});
+    layer.addEventListener('error',()=>{mapState.radarVisible=false;byId('radar-toggle').checked=false;
+      byId('radar-status').textContent='Radar image unavailable. Station observations remain usable; an empty layer does not mean dry conditions.';});
+    plot.append(layer);
+  }
+  for (let i=1;i<4;i++) plot.append(svg('line',{x1:i*200,x2:i*200,y1:0,y2:530,stroke:'#839a852e'}),svg('line',{x1:0,x2:800,y1:i*132.5,y2:i*132.5,stroke:'#839a852e'}));
+  plot.append(svg('text',{x:14,y:24,fill:'#3b554c'},'N ↑ · public station locations'),
+    svg('text',{x:14,y:515,fill:'#3b554c'},'West '+value(west,2)+'°  ·  East '+value(east,2)+'°'));
+  for (const row of rows) {
+    const px=x(row.lon),py=y(row.lat);if (px<20 || px>780 || py<30 || py>490) continue;
+    const reading=row.reading, text=row.name+(row.name==='Ecowitt'?' · approximate':'')+' · '+(Number.isFinite(reading?.temp)?value(reading.temp)+'°F':'unavailable')+(row.stale?' · stale':'');
+    const group=svg('g',{role:'button',tabindex:0,'aria-label':text,'aria-pressed':String(mapState.selected===row.name),class:'map-marker'});
+    group.append(svg('circle',{cx:px,cy:py,r:mapState.selected===row.name?13:10,fill:row.stale || !reading?'#858779':'#236658',stroke:'#fff9eb','stroke-width':3}),
+      svg('text',{x:Math.min(610,Math.max(10,px-58)),y:py+29,fill:'#142f2a'},row.name),
+      svg('text',{x:Math.min(650,Math.max(10,px-42)),y:py+48,fill:'#142f2a'},Number.isFinite(reading?.temp)?value(reading.temp)+'°F'+(row.stale?' · stale':''):'No reading'));
+    if (Number.isFinite(reading?.direction) && Number.isFinite(reading?.wind) && reading.wind>0 && !row.stale) {
+      group.append(svg('path',{d:'M '+px+' '+(py-26)+' l -5 10 l 10 0 Z',fill:'#3b554c',transform:'rotate('+reading.direction+' '+px+' '+py+')'}));
+    }
+    const select=()=>{mapState.selected=row.name;byId('map-station').value=row.name;renderStationMap();};
+    group.addEventListener('click',select);group.addEventListener('keydown',e=>{if (e.key==='Enter' || e.key===' ') {e.preventDefault();select();byId('map-station').focus();}});plot.append(group);
+  }
+  stationMap.replaceChildren(plot);
+  const row=rows.find(r=>r.name===mapState.selected),r=row.reading, detail=byId('map-detail');
+  detail.replaceChildren(elt('h3',row.name+(row.name==='Ecowitt'?' · approximate Firestone marker':'')));
+  const age=r?Math.floor((at-r.at)/60)+' min before selected time'+(row.stale?' · Stale':''):'No observation at or before this time';
+  reportTable(detail,'Selected regional station',['Temperature','Wind / direction','Observed · MT','Age','Elevation','Distance from town','Matched difference'],[[
+    Number.isFinite(r?.temp)?value(r.temp)+'°F':'—',Number.isFinite(r?.wind)?value(r.wind)+' mph'+(Number.isFinite(r.direction)?' · from '+Math.round(r.direction)+'°':' · direction unavailable'):'—',
+    r?when(r.at):'—',age,Number.isFinite(row.elevation)?row.elevation+' m':'Not recorded',row.distance+' km',
+    row.name==='Ecowitt'?'Reference':Number.isFinite(row.delta)?signed(row.delta)+'°F · Ecowitt '+when(row.ref.at):'No time-matched temperature',
+  ]]);
+}
+async function loadRadar() {
+  const request=++radarRequest, status=byId('radar-status'), button=byId('radar-load');
+  button.disabled=true;status.textContent='Checking the latest NWS radar scan…';
+  try {
+    const response=await fetch(radarService+'?service=WMS&version=1.3.0&request=GetCapabilities',{signal:AbortSignal.timeout(15000),cache:'no-store'});
+    if (!response.ok) throw new Error('Radar unavailable');
+    const doc=new DOMParser().parseFromString(await response.text(),'application/xml');
+    const dimension=[...doc.getElementsByTagName('Dimension')].find(n=>n.getAttribute('name')==='time');
+    const stamp=dimension?.getAttribute('default'), ms=Date.parse(stamp), now=Date.now();
+    if (!Number.isFinite(ms) || ms>now+180000 || now-ms>2*3600000) throw new Error('No recent radar scan');
+    if (request!==radarRequest) return;
+    mapState.radarAt=stamp;mapState.radarVisible=true;byId('radar-toggle').checked=true;
+    status.textContent='NWS reflectivity · '+when(ms/1000)+' MT · '+Math.max(0,Math.floor((now-ms)/60000))+' min old. '+
+      (now-ms>15*60000?'Delayed scan. ':'')+'Radar stays at this scan during station replay; it is not historical radar.';
+    renderStationMap();
+  } catch (error) {if (request===radarRequest) {mapState.radarVisible=false;byId('radar-toggle').checked=false;status.textContent='A recent NWS radar scan could not be loaded. Try again or open NWS radar. No precipitation conclusion can be drawn from an unavailable image.';renderStationMap();}}
+  finally {if (request===radarRequest) {button.disabled=false;button.textContent='Refresh radar scan';}}
+}
+function setupStationMap() {
+  const host=byId('regional-map');
+  host.append(elt('h2','Regional station map'),elt('p','Explore the past 24 hours without filling missing observations. Ages are relative to the selected replay time. The Ecowitt marker represents Firestone town center, not the station’s location.','guide'));
+  const tools=elt('div',null,'map-tools'), select=elt('select');select.id='map-station';select.setAttribute('aria-label','Map station');
+  mapSites.forEach(([name])=>{const option=elt('option',name);option.value=name;select.append(option);});
+  select.onchange=()=>{mapState.selected=select.value;renderStationMap();};tools.append(select);
+  for (const [label,action] of [['Zoom in','in'],['Zoom out','out'],['Pan north','north'],['Pan south','south'],['Pan west','west'],['Pan east','east'],['Reset map','reset']]) {
+    const button=elt('button',label);button.type='button';button.onclick=()=>mapBounds(action);tools.append(button);
+  }
+  const slider=elt('input');slider.id='map-slider';slider.type='range';slider.min=0;slider.max=96;slider.step=1;slider.value=96;slider.setAttribute('aria-label','Regional station replay time over the past 24 hours');
+  slider.oninput=()=>{stopMapReplay();mapState.step=Number(slider.value);renderStationMap();};
+  const play=elt('button','Play 24-hour replay');play.id='map-play';play.type='button';
+  play.onclick=()=>{
+    if (mapState.timer) return stopMapReplay();
+    if (mapState.step>=96) mapState.step=0;
+    play.textContent='Pause replay';renderStationMap();
+    mapState.timer=setInterval(()=>{mapState.step++;renderStationMap();if (mapState.step>=96) stopMapReplay();},800);
+  };
+  const latest=elt('button','Latest readings');latest.type='button';latest.onclick=()=>{stopMapReplay();mapState.step=96;renderStationMap();};
+  const replay=elt('div',null,'map-tools');replay.append(play,latest);
+  const time=elt('p',null,'guide');time.id='map-time';time.setAttribute('aria-live','off');
+  stationMap=elt('div',null,'station-map');const detail=elt('div');detail.id='map-detail';
+  host.append(tools,time,slider,replay,stationMap,detail);
+  const sources=elt('p',null,'guide');sources.append('Locations: ');
+  for (const [text,url] of [['NWS airport metadata','https://api.weather.gov/stations/KEIK'],['CoAgMET station catalog','https://www.coagmet.colostate.edu/station/index']]) {const a=elt('a',text);a.href=url;sources.append(a,' · ');}
+  sources.append('Elevations and distances use the existing station catalog. Distances are approximate from town center. Arrows point toward the direction wind comes from.');host.append(sources);
+  const radar=byId('regional-radar'), load=elt('button','Load latest NWS radar');load.id='radar-load';load.type='button';load.onclick=loadRadar;
+  const toggle=elt('input');toggle.id='radar-toggle';toggle.type='checkbox';toggle.onchange=()=>{mapState.radarVisible=toggle.checked;if (!mapState.radarAt && toggle.checked) loadRadar();else renderStationMap();};
+  const label=elt('label');label.append(toggle,' Show radar on the station map');
+  const status=elt('p','Radar loads on request. No device location is used.','guide');status.id='radar-status';status.setAttribute('role','status');
+  const link=elt('a','Open NWS interactive radar →');link.href='https://radar.weather.gov/';
+  radar.append(elt('h2','Regional radar'),load,label,status,
+    elt('p','NWS quality-controlled base reflectivity shows echoes aloft. It does not establish precipitation at the ground, precipitation probability, type, or a future forecast. This layer is the latest requested scan, even while station readings replay.','guide'),
+    elt('p','Reflectivity guide: blue/green = weaker echoes; yellow/orange/red = stronger echoes. Snow and rain cannot be distinguished by these colors.','guide'),link);
+  document.addEventListener('visibilitychange',()=>{if (document.hidden) stopMapReplay();});
+}
+
 function currentComparison(lines, metric) {
   const section = byId('current-comparison');
   const [title, unit] = units[metric];
-  section.replaceChildren(elt('h2','Current comparison · '+title));
+  const matched=byId('comparison-reading-mode').value!=='latest';
+  section.replaceChildren(elt('h2',(matched?'Time-matched comparison · ':'Latest available readings · ')+title));
   const now = nowSeconds();
 
   const data = lines.filter(s => enabled.has(s.name)).map(s => {
@@ -1509,18 +1809,19 @@ function currentComparison(lines, metric) {
     const item = s.forecast && p && Math.abs(p.at-now) > HOUR ? null : p;
     const paired = item && nearest(lines[0].points, item.at);
     const match = paired && Math.abs(paired.at-item.at) <= 1200;
-    const limit = s.name === 'Ecowitt' || s.name === 'Barefoot' ? 1200 : s.forecast ? 8*HOUR : 2*HOUR;
+    const limit = s.name === 'Ecowitt' || s.name === 'Barefoot Forecast' ? 1200 : s.forecast ? 8*HOUR : 2*HOUR;
     const age = now - (item?.saved ?? item?.at);
-    const state = !item ? 'Unavailable' : age > limit ? 'Stale' : 'Recent';
+    const state = !item ? 'Unavailable' : Math.max(0,Math.floor(age/60))+' min old'+(age>limit?' · Stale':'');
     return [legendItem(s),s.kind, item ? when(item.at) : '—',value(item?.v),
-      !item ? '—' : s === lines[0] ? 'Reference' : match ? signed(item.v-paired.v) : 'Unpaired',
-      match && s !== lines[0] ? value(paired.v)+' · '+when(paired.at) : '—',
+      !matched?'Not compared':!item ? '—' : s === lines[0] ? 'Reference' : match ? signed(item.v-paired.v) : 'Unpaired',
+      matched && match && s !== lines[0] ? value(paired.v)+' · '+when(paired.at) : '—',
       [state, s.failed ? 'Update failed' : '', item?.saved ? 'Saved '+when(item.saved) : '',
         item?.recovered ? 'Recovered' : ''].filter(Boolean).join(' · ')];
   });
   if (!data.length) return;
-  section.append(elt('p','Latest observations and nearest forecast hour (within 1 hour). Each difference uses the nearest Ecowitt sample, even when its line is hidden. Forecast freshness uses capture time.','guide'));
-  reportTable(section,'Current comparison',['Source','Type','Observed / valid · MT',unit,unit==='%' ? 'Δ in points' : 'Δ vs station','Paired Ecowitt · MT','Freshness'],data);
+  section.append(elt('p',matched?'Read each row across: the difference is source value minus the matched Ecowitt value shown on that row. Different rows can use different observation times. Forecast freshness uses capture time.':
+    'Each source shows its latest reading or nearest forecast hour. These are not simultaneous, so no difference is calculated.','guide'));
+  reportTable(section,'Current comparison',['Source','Type','Observed / valid · MT',unit,unit==='%' ? 'Difference · points' : 'Paired difference','Matched Ecowitt value · time','Age / saved'],data);
 }
 
 function selectRange(key) {
@@ -1530,12 +1831,14 @@ function selectRange(key) {
   const hour = Math.floor(currentStatus.published_at / HOUR) * HOUR;
   const step = comparing ? HOUR : 900;
   const bound = Math.floor(currentStatus.published_at / step) * step;
-  const stop = comparing ? hour + 6*HOUR : bound;
+  const upcoming=comparing && byId('comparison-period').value==='upcoming';
+  const stop = comparing ? upcoming?hour+6*HOUR:hour+HOUR : bound;
   const lower = bound - 30*24*HOUR + step;
   const upper = comparing ? hour + 8*24*HOUR : bound;
   from.min = to.min = dayKey(lower);
   from.max = to.max = dayKey(upper);
   let start = stop - Number(range)*24*HOUR + step;
+  if (upcoming) return {start:hour,stop,step};
   if (range !== 'custom') {
     from.value = dayKey(start);
     to.value = dayKey(stop);
@@ -1573,6 +1876,15 @@ function graph(host, label, lines, timestamps, diff, options = {}) {
   const w = Math.max(270,host.clientWidth), h = diff ? 152 : 225;
   const x = i => 54 + (w-70)*i/Math.max(1,timestamps.length-1);
   const plot = svg('svg',{class:'series',viewBox:`0 0 ${w} ${h}`,role:'img','aria-label':label+'. Use the time slider to read values.'});
+  if (lines.some(s=>s.forecast) || byId('comparison').contains(host)) {
+    const now=nowSeconds(), first=timestamps[0], last=timestamps.at(-1);
+    if (now>=first && now<=last && last>first) {
+      const at=54+(w-70)*(now-first)/(last-first);
+      plot.append(svg('rect',{x:at,y:4,width:Math.max(0,w-16-at),height:h-30,fill:'#e4d8bc',opacity:.45}),
+        svg('line',{x1:at,x2:at,y1:4,y2:h-26,stroke:'#5a483b','stroke-width':1.5}),
+        svg('text',{x:Math.min(at+4,w-60),y:15,fill:'#4e4137'},'Now'));
+    }
+  }
   const low = nums.reduce((a,b)=>Math.min(a,b)), high = nums.reduce((a,b)=>Math.max(a,b));
   const base = options.positive && !diff;
   const half = base ? Math.max(0.1,high*0.53) : Math.max(1,Math.ceil((diff ? Math.max(-low,high) : (high-low)/2)*1.05));
@@ -1665,7 +1977,7 @@ function interactiveChart(host, lines, timestamps, field, comparing) {
     for (const s of lines) {
       const p = s.values[i];
       const delta = p?.delta != null ? ' (Δ '+signed(p.delta)+')' : '';
-      const type = !comparing ? '' : s.name === 'Barefoot' ? ' prediction' : s.forecast ? ' forecast' : ' obs.';
+      const type = !comparing ? '' : s.name === 'Barefoot Forecast' ? ' prediction' : s.forecast ? ' forecast' : ' obs.';
       const label = s.name + type + ' ' + (p ? value(p.v)+' '+unit+delta+' · '+clockText(p.at) : '—');
       const item = elt('span',label);
       item.style.borderColor = s.color;
@@ -1719,6 +2031,8 @@ function renderExplorer(key) {
   }
   if (!range) return host.append(elt('p','Choose a valid start and end within the available dates.','empty-data'));
   const active = comparing ? lines.filter(s=>enabled.has(s.name)) : [lines[0]];
+  if (comparing && byId('comparison-period').value!=='upcoming')
+    active.forEach(s=>{s.points=s.points.filter(p=>p.at<=nowSeconds());});
   if (comparing && nowSeconds()-currentStatus.published_at > outlookLifetime) {
     host.append(elt('p','Stale snapshot · Saved '+when(currentStatus.published_at)+'. Forecast lines reflect the archive at that time.', 'empty-data'));
   }
@@ -1737,6 +2051,7 @@ function renderExplorer(key) {
   host.append(elt('p',when(range.start)+' – '+when(range.stop)+' MT · '+(comparing ? 'Hourly' : '15-minute samples')+
     ' · Inspect with the chart or arrow keys on the slider.','guide'));
   interactiveChart(host,active,timestamps,metric,comparing);
+  if (comparing) host.append(elt('p','Solid lines: observations. Dashed lines: saved forecasts. Barefoot Forecast uses a distinct dash pattern. Shaded time is in the future.','guide'));
 }
 
 function displayHealth(extra) {
@@ -1771,19 +2086,45 @@ function displayHealth(extra) {
   }
   const issues = elt('details',null,'issues');
   const warnings = Object.entries(q.flags);
+  const trust = elt('div',null,'trust-summary');
+  const bad = Object.values(q.flags).reduce((total,flags)=>total+Object.entries(flags)
+    .filter(([name])=>!['missing','time_missing','possibly_stuck'].includes(name)).reduce((n,[,v])=>n+v.count,0),0);
+  for (const [heading,text] of [
+    ['Collection health',`${q.occupied} of ${q.expected} intervals contain a station reading.`],
+    ['Sensor completeness',`${warnings.length} fields have missing or flagged samples. A collected interval can still lack sensors.`],
+    ['Data quality',`${bad} range or timestamp-conflict flags. Missing timestamps never become inferred observations.`],
+    ['Forecast readiness','Evidence is checked separately for each measurement and lead time in Forecast Lab.'],
+  ]) { const card=elt('section');card.append(elt('h3',heading),elt('p',text));trust.append(card); }
+  coverage.prepend(trust);
   issues.append(elt('summary',warnings.length ? warnings.length+' sensor fields need review' : 'Sensor checks · No issues detected'));
   const details = Object.entries(q.valid).map(([key,n])=>[units[key][0],n+' / '+q.samples,
     Object.entries(q.flags[key] || {}).map(([reason,item])=>reason.replaceAll('_',' ')+' × '+item.count+' · last '+when(item.last_at)).join(', ') || '—']);
   reportTable(issues,'Sensor quality',['Measurement','Usable / samples','Checks'],details);
-  issues.append(elt('p','A long run of identical values can be real. Recovered records may omit secondary sensors. Pressure calibration is unverified.','guide'));
+  issues.append(elt('p','A long run of identical values can be real. Older or recovered records may omit secondary sensors. Pressure calibration is unverified.','guide'));
+  if (q.origins) issues.append(elt('p',`${q.origins.live} live-collected and ${q.origins.recovered} recovered records in this window.`,'guide'));
+  const gustMissing=q.timestamp_missing?.gust_mph;
+  if (gustMissing) issues.append(elt('p',`${gustMissing} gust values lack their own sensor timestamp. They remain private and are excluded from public gust displays and analysis. No temperature timestamp is substituted.`,'issues'));
   coverage.append(issues);
+  const profile=currentStatus.station_profile || {};
+  const installation=elt('details',null,'issues');
+  installation.append(elt('summary','Station profile · installation and maintenance'),
+    elt('p','Firestone area marker only. Installation details and calibration must be recorded by the owner; weather readings cannot establish them.','guide'));
+  reportTable(installation,'Station installation profile',['Installation detail','Recorded value'],[
+    ['Equipment model',profile.model],['Installation date',profile.installed_on],
+    ['Temperature sensor height',Number.isFinite(profile.temperature_height_m)?profile.temperature_height_m+' m':null],
+    ['Wind sensor height',Number.isFinite(profile.wind_height_m)?profile.wind_height_m+' m':null],
+    ['Ground surface',profile.ground_surface],['Radiation shielding',profile.radiation_shield],
+    ['Surrounding obstructions',profile.obstructions],['Pressure calibration date',profile.pressure_calibrated_on],
+    ['Equipment changes',profile.equipment_changes?.join(' · ')],['Maintenance history',profile.maintenance?.join(' · ')],
+  ].map(([label,v])=>[label,v || 'Not recorded']));
+  coverage.append(installation);
   coverage.querySelectorAll('details').forEach((d,i)=>{d.open=!!wasOpen[i];});
   const now = nowSeconds();
   const data = sourceLines('temperature_f').slice(1).map(s=>{
     const points = s.points;
     const newest = s.forecast ? Math.max(...points.map(p=>p.saved)) : points.at(-1)?.at;
-    const ttl = s.name === 'Barefoot' ? 1200 : s.forecast ? 8*HOUR : 2*HOUR;
-    const state = !points.length ? 'Unavailable' : now-newest>ttl ? 'Stale' : 'Recent';
+    const ttl = s.name === 'Barefoot Forecast' ? 1200 : s.forecast ? 8*HOUR : 2*HOUR;
+    const state = !points.length ? 'Unavailable' : Math.max(0,Math.floor((now-newest)/60))+' min old'+(now-newest>ttl?' · Stale':'');
     const availability = s.forecast ? points.filter(p=>p.at>now && now-p.saved<=ttl).length+' future hours' : points.length+' readings';
     return [s.name, s.kind, points.length ? when(newest) : '—',availability, state+(s.failed?' · Update failed':'')];
   });
@@ -1792,20 +2133,84 @@ function displayHealth(extra) {
   avail.append(elt('h2','What’s available'),elt('p','Temperature availability in this export. Regional observations expire after two hours, town forecasts after eight hours, local predictions and alert checks after 20 minutes.','guide'));
   reportTable(avail,'Temperature availability and alerts',['Source','Type','Last observed / saved','Available','Status'],data);
 }
+const labSections=['overview','accuracy','experiments','methodology'];
+function chooseLab(section) {
+  for (const name of labSections) {
+    const selected=name===section;
+    byId('lab-'+name).hidden=!selected;
+    byId('lab-tab-'+name).setAttribute('aria-selected',String(selected));
+    byId('lab-tab-'+name).tabIndex=selected?0:-1;
+  }
+}
+function selectLabFor(target) {
+  if (target===byId('lab')) return chooseLab('overview');
+  for (const section of labSections) if (byId('lab-'+section).contains(target)) return chooseLab(section);
+}
+function setupLabTabs() {
+  byId('lab-methodology').append(byId('station-siting'));
+  byId('lab-accuracy').append(byId('science'));
+  for (const id of ['verification','experiment']) byId('lab-accuracy').append(byId(id));
+  for (const id of ['forecast-v2','model-readiness','rankings','overlay']) byId('lab-experiments').append(byId(id));
+  const reveal=byId('check-title').closest('details');
+  if (reveal) byId('lab-experiments').append(reveal);
+  labSections.forEach((section,i)=>{
+    const button=byId('lab-tab-'+section);
+    button.onclick=()=>chooseLab(section);
+    button.onkeydown=e=>{
+      const next=e.key==='ArrowRight'?(i+1)%4:e.key==='ArrowLeft'?(i+3)%4:e.key==='Home'?0:e.key==='End'?3:null;
+      if (next!==null) {e.preventDefault();chooseLab(labSections[next]);byId('lab-tab-'+labSections[next]).focus();}
+    };
+  });
+  for (const id of ['overview-field','overview-lead']) byId(id).addEventListener('change',renderLabOverview);
+}
+function renderLabOverview() {
+  const report=currentStatus?.local_predictions, host=byId('lab-overview-results');
+  const field=byId('overview-field').value || 'temperature_f', lead=byId('overview-lead').value || '0-1';
+  const score=report?.accuracy?.recorded?.[field]?.[lead];
+  const unit=units[field][1], count=score?.matched_hours || 0;
+  const methods=(score?.methods || []).filter(m=>['adaptive','nws','persistence'].includes(m.method));
+  const names={adaptive:'Barefoot Forecast',nws:'NWS Forecast',persistence:'Persistence · latest reading'};
+  const scored=methods.filter(m=>Number.isFinite(m.mae)), closest=[...scored].sort((a,b)=>a.mae-b.mae)[0];
+  const ours=scored.find(m=>m.method==='adaptive'), persistence=scored.find(m=>m.method==='persistence');
+  const most=Object.entries(report?.accuracy?.recorded || {}).flatMap(([field,leads])=>Object.entries(leads)
+    .map(([lead,score])=>({field,lead,n:score.matched_hours || 0}))).sort((a,b)=>b.n-a.n)[0];
+  byId('active-forecast-identity').textContent='Barefoot Forecast is the active '+(report?.adaptive_enabled?'adaptive':'original')+
+    ' method on Dashboard and Compare. '+(report?.version?'Version '+report.version+'. ':'')+(report?.last_issued_at?'Generated '+when(report.last_issued_at)+' MT. ':'No fresh issue available. ')+
+    'NWS is the official benchmark. Barefoot V2 remains a background candidate.';
+  host.replaceChildren();
+  const cards=elt('div',null,'trust-summary');
+  for (const [heading,text] of [
+    ['Which has been closest?',closest?names[closest.method]+' had the smallest average miss on these '+count+' shared hours. This is descriptive, not a proven winner.':'Not enough completed shared forecasts yet.'],
+    ['Is Barefoot improving?',ours&&persistence?'Barefoot averaged '+value(ours.mae,2)+' '+unit+' versus persistence '+value(persistence.mae,2)+' '+unit+'. A trend needs repeated independent periods.':'Improvement has not yet been established.'],
+    ['How much evidence?',count+' shared target hours'+(score?.first_valid_at?' from '+when(score.first_valid_at)+' to '+when(score.last_valid_at)+' MT.':'.')+' Gaps and ineligible readings are excluded.'],
+    ['Which results are reliable?',(most?.n?'Most completed evidence: '+units[most.field][0]+' · '+most.lead+' h · '+most.n+' shared hours. ':'')+
+      'Sample size alone does not prove reliability. Accuracy shows matching rules, quality and uncertainty.'],
+  ]) {const card=elt('section');card.append(elt('h3',heading),elt('p',text));cards.append(card);}
+  host.append(cards);
+  reportTable(host,'Saved active forecast comparison',['Forecast','Average miss · '+unit,'Shared hours'],
+    methods.map(m=>[names[m.method],value(m.mae,2),count]));
+  host.append(elt('p','Saved adaptive scorecard only. Strict verification in Accuracy uses a separate cohort; do not combine those results.','guide'));
+}
 function updateViews() {
   if (typeof window === 'undefined' || areaView) return;
-  const extra = currentStatus?.observatory;
-  displayDashboard(extra);
-  if (!byId('history').hidden && !byId('mc-status').hidden) microView.load(currentStatus?.published_at);
   if (!currentStatus) {
+    byId('local-insights').hidden=true;
     if (!byId('lab').hidden) verificationView.load(null);
     if (!byId('history').hidden && !byId('climate').hidden) climateView.load(null);
     for (const id of ['history-body','comparison-body','collection-time'])
       byId(id).textContent = 'Archive unavailable. Retry the update.';
     return;
   }
+  const extra = currentStatus?.observatory;
+  displayDashboard(extra);
+  displayInsights(extra);
+  byId('local-insights').hidden=byId('now-link').getAttribute('aria-current')!=='page';
+  if (!byId('lab').hidden) renderLabOverview();
+  if (!byId('history').hidden && !byId('mc-status').hidden) microView.load(currentStatus?.published_at);
   if (!byId('lab').hidden) verificationView.load(currentStatus.published_at);
   if (!byId('updates').hidden) displayHealth(extra);
+  if (!byId('comparison').hidden) renderStationMap();
+  else stopMapReplay();
   for (const key of ['comparison','history']) {
     if (byId(key).hidden) continue;
     if (key === 'history' && !byId('mc-status').hidden) continue;
@@ -1822,6 +2227,9 @@ function updateViews() {
 }
 function setupViews() {
   climateView.setup();
+  setupLabTabs();
+  setupStationMap();
+  for (const id of ['comparison-period','comparison-reading-mode']) byId(id).onchange=()=>renderExplorer('comparison');
   for (const key of ['comparison','history']) {
     const select = byId(key+'-field');
     for (const field of Object.keys(units).slice(0,key==='comparison'?5:8)) {
@@ -1859,6 +2267,7 @@ function revealDetails() {
   if (open==='history' && target===byId('events')) climateView.switchView('events');
   if (open==='history' && target===byId('climate')) climateView.switchView(true);
   if (open==='history' && target && byId('station-log').contains(target)) climateView.switchView(false);
+  if (open==='lab') selectLabFor(target);
   if (currentStatus || statusError) updateViews();
   if (open === 'now') scheduleLandscape();
   const detail = target?.closest('details');
@@ -1893,13 +2302,13 @@ if (!areaView) {
     renderCheck();
   });
 }
-for (const id of ['temp', 'limit', 'gust', 'dry', 'max-temp', 'daylight'])
+for (const id of ['temp', 'limit', 'gust', 'dry', 'max-temp', 'daylight', 'pop-limit'])
   byId(id).addEventListener('change', () => {
     try {
       localStorage.setItem(
         'barefoot-' + byId('activity').value,
         JSON.stringify([byId('temp').value, byId('limit').value, byId('gust').value, byId('dry').checked,
-          byId('max-temp').value, byId('daylight').checked]),
+          byId('max-temp').value, byId('daylight').checked, byId('pop-limit').value]),
       );
     } catch {}
     renderPlan();
@@ -1953,7 +2362,7 @@ function paintLandscape(point) {
   // An illustrated seasonal light cycle. Cloud cover is not measured.
   const light = 12 - 2.5 * Math.cos(((month - 1) * Math.PI) / 6);
   const distance = light / 2 - Math.abs(hour - 12.5);
-  const step = distance > 1 ? 0 : Math.min(6, Math.max(1, Math.floor(2 - distance)));
+  const step = landscapeLight(point.at,currentStatus?.observatory?.sun) ?? (distance > 1 ? 0 : Math.min(6, Math.max(1, Math.floor(2 - distance))));
   const raining = point.rain > 0;
   const lean = Math.min(0.9, 0.1 + (point.w || 0) / 35);
   const sky = [

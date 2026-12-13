@@ -15,7 +15,7 @@ const Climate = (() => {
   const products = {local:'Ecowitt · America/Denver',brighton:'NOAA GHCN-Daily USC00050950 · reporting day',
     fort:'CoAgMET Fort Lupton · fixed MST'};
   const metrics = {
-    mean:['Daily midpoint','°F'],high:['Highest temperature','°F'],low:['Lowest temperature','°F'],
+    mean:['Average of daily high and low','°F'],high:['Highest temperature','°F'],low:['Lowest temperature','°F'],
     rain:['Accumulation','in'],snow:['Snowfall depth','in'],dew:['Mean dew point','°F'],
     rh:['Mean humidity','%'],wind:['Mean wind','mph'],gust:['Maximum gust','mph'],
     air:['Sample mean temperature','°F'],freeze:['Freeze days','days'],frost:['Near-freezing days','days'],
@@ -222,10 +222,10 @@ const climateView = (() => {
     const temp=(n,date)=>[number(n)?value(n)+'°F':'—',date||'No qualifying days'];
     const facts = [
       ['Highest',...temp(s.high,s.highDate)],['Lowest',...temp(s.low,s.lowDate)],
-      ['Mean midpoint',s.count?value(s.mean)+'°F':'—',s.count+' / '+days+' days'],
-      ['Freeze · near',s.count?s.freeze+' · '+s.frost:'—','≤32°F · >32 to 36°F'],
-      ['Warm · cold',s.ranked?s.warm+' · '+s.cold:'—',s.ranked+' ranked days'],
-      [source==='brighton'?'Precipitation':'Liquid gauge',amounts.length?value(amounts.reduce((a,b)=>a+b,0),2)+' in':'—',
+      ['Average of daily high and low',s.count?value(s.mean)+'°F':'—',s.count+' / '+days+' days'],
+      ['Freezing and near-freezing days',s.count?s.freeze+' · '+s.frost:'—','≤32°F · >32 to 36°F'],
+      ['Unusually warm and cold days',s.ranked?s.warm+' · '+s.cold:'—',s.ranked+' ranked days'],
+      [source==='brighton'?'Precipitation':'Estimated liquid precipitation',amounts.length?value(amounts.reduce((a,b)=>a+b,0),2)+' in':'—',
         amounts.length+' / '+days+' days'+(amounts.length<days?' · partial':'')],
     ];
     const list = elt('dl',null,'cl-facts');
@@ -243,7 +243,7 @@ const climateView = (() => {
     if (source==='local' && config.to===today && live && number(live.temperature_f)) {
       const row=db.sources.local.get(today);
       box.append(elt('p',`${isFresh(live.observed_at,nowSeconds())?'Latest':'Stale'} Ecowitt temperature ${value(live.temperature_f)}°F · ${when(live.observed_at)} MT. `+
-        (row?`Today has ${row.n} of ${row.expected} temperature quarters. `:'')+'Today’s observed range is provisional.','guide'));
+        (row?`Today has ${row.n} of ${row.expected} 15-minute temperature readings. `:'')+'Today’s observed range is provisional.','guide'));
     }
     box.append(elt('p','Extremes cover observed dates in this selection only. Warm and cold compare daily midpoints to Brighton’s 1991–2020 upper and lower tenths.','guide'));
   }
@@ -293,7 +293,7 @@ const climateView = (() => {
       plots.push(graph(host,'Cumulative '+(field==='snow'?'snowfall':'precipitation')+' · in',cumulative,times,false,opts));
     }
     if (groups.some(g=>number(g.anomaly))) {
-      const delta=line(source==='brighton'?'Anomaly':'Offset from Brighton normal','anomaly','#98431e');
+      const delta=line(source==='brighton'?'Anomaly':'Difference from regional normal','anomaly','#98431e');
       extras.push(delta);
       plots.push(graph(host,delta.name+' · '+unit,[delta],times,true,opts));
     }
@@ -404,7 +404,7 @@ const climateView = (() => {
     const items=groups.flatMap(g=>g.items);
     summary(config,items);
     charts(config,groups);
-    const notes=['Daily midpoint is (high + low) / 2. Period means weight each usable day equally. Partial periods show available dates only.'];
+    const notes=['Average of daily high and low is (high + low) / 2. Period means weight each usable day equally. Partial periods show available dates only.'];
     if (compare) notes.push('The overlay uses only dates with both measurements. Matched columns use the same dates for both sites or years.');
     if (wet(field)) notes.push('Totals count available days only. Gaps make all later running sums partial. Select Brighton total precipitation and Monthly for NOAA normals.');
     if (field==='mean') notes.push('Daily and monthly normal lines describe Brighton. Offsets require complete periods. A difference at another site is a regional comparison.');

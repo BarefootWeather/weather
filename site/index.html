@@ -5,17 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#132e31" />
     <meta name="referrer" content="no-referrer" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://opengeo.ncep.noaa.gov; img-src 'self' https://opengeo.ncep.noaa.gov; base-uri 'none'; form-action 'none'; object-src 'none'" />
     <title>Barefoot Weather · Colorado Front Range</title>
     <meta
       name="description"
       content="Firestone station readings, regional observations, local forecasts and forecast verification on Colorado’s Front Range."
     />
-    <link rel="stylesheet" href="./style.css?v=d82d1eb3eb50" />
-    <script src="./verification.js?v=6b90d2496bba" defer></script>
-    <script src="./microclimate.js?v=d1f9bda4c9b3" defer></script>
-    <script src="./climate.js?v=168ab163aa68" defer></script>
-    <script src="./app.js?v=c2902fa68c60" defer></script>
+    <link rel="stylesheet" href="./style.css?v=4ce5ca525d4d" />
+    <script src="./verification.js?v=cb22a75cf0c2" defer></script>
+    <script src="./microclimate.js?v=5f78baed62cf" defer></script>
+    <script src="./climate.js?v=7e7f36608b88" defer></script>
+    <script src="./app.js?v=f6253e5e8849" defer></script>
   </head>
   <body id="now">
     <div id="demo-banner" class="demo-banner" hidden></div>
@@ -83,6 +83,7 @@
           <p class="story" id="story"></p>
           <p id="note" class="narrative"></p>
           <div id="daylight-summary"></div>
+          <p id="sky-summary" class="narrative"></p>
         </div>
       </div>
     </section>
@@ -95,16 +96,24 @@
         <p id="rain-summary" hidden>
           <span id="current-rain"></span> · <span id="rain-rate"></span>
         </p>
+        <p id="forecast-identity" class="guide"></p>
       </div>
       <dl id="conditions">
         <div><dt>Feels like</dt><dd id="feels-like">—</dd></div>
         <div><dt>Dew point</dt><dd id="dew-point">—</dd></div>
-        <div><dt>Wind from</dt><dd id="wind-from">—</dd></div>
-        <div><dt>Relative pressure</dt><dd id="pressure">—</dd></div>
-        <div><dt>Pressure · 3 hr</dt><dd id="pressure-change">—</dd></div>
+        <div><dt>Wind from</dt><dd><span id="wind-direction-arrow" aria-hidden="true">↑</span> <span id="wind-from">—</span></dd></div>
+        <div><dt>Station pressure</dt><dd id="pressure">—</dd></div>
+        <div><dt>Sea-level pressure</dt><dd id="sea-level-pressure">Pending verification</dd></div>
+        <div><dt>Reported pressure · 3 hr change</dt><dd id="pressure-change">—</dd></div>
         <div><dt>UV index</dt><dd id="uv">—</dd></div>
         <div><dt>Solar</dt><dd id="solar">—</dd></div>
       </dl>
+      <details class="pressure-note"><summary>Pressure source and calibration</summary>
+        <p>Station pressure uses Ecowitt's absolute-pressure sensor. Sea-level calibration has not been verified.
+          The provider's relative-pressure reading is <span id="reported-pressure">unavailable</span>.
+          Its three-hour change describes that same reported series; it is not a regional pressure comparison.</p>
+      </details>
+      <div id="temperature-trend" class="temperature-trend"></div>
     </section>
     <!-- end station strip -->
     <section class="timeline">
@@ -205,10 +214,11 @@
               </select>
             </label>
             <label><input type="checkbox" id="daylight" /> Full hour in daylight</label>
-            <label><input type="checkbox" id="dry" /> Avoid precipitation</label>
+            <label><input type="checkbox" id="dry" /> Require zero modeled accumulation</label>
+            <label>NWS precipitation chance<select id="pop-limit"><option value="">Any / unavailable</option><option value="10">At most 10%</option><option value="20">At most 20%</option><option value="30">At most 30%</option><option value="50">At most 50%</option></select></label>
           </div>
           <p class="fine">Temperature and wind must fit both the <span id="forecast-name">Open-Meteo Best Match</span> and National Weather Service (NWS)
-            forecasts at the start. Gusts and precipitation use all three Open-Meteo models for the following hour. Daylight uses estimated sunrise and sunset in Firestone.</p>
+            forecasts at the start. Gusts and modeled accumulation use all three Open-Meteo models for the following hour. NWS supplies the separate hourly precipitation chance. Zero accumulation does not establish zero probability. Daylight uses estimated sunrise and sunset in Firestone.</p>
         </div>
         <div class="result" aria-live="polite">
           <p class="small">Start times that fit</p>
@@ -223,6 +233,7 @@
         </div>
       </section>
       <!-- station panels -->
+      <section id="local-insights" aria-labelledby="insights-heading"><h2 id="insights-heading">Local Weather Insights</h2><div id="insights-list"></div></section>
       <section id="comparison" class="explorer" hidden>
         <div class="lab-title"><p class="small">Firestone · Mountain time</p>
           <h1>Compare</h1><p>Explore measured conditions alongside forecasts saved before each target hour.</p></div>
@@ -235,10 +246,16 @@
           <label>From<input id="comparison-from" type="date"></label>
           <label>Through<input id="comparison-to" type="date"></label>
         </div>
+        <div class="tools">
+          <label>Chart period<select id="comparison-period"><option value="history">Historical comparison · through now</option><option value="upcoming">Upcoming forecasts · next six hours</option></select></label>
+          <label>Observation table<select id="comparison-reading-mode"><option value="matched">Time-matched observations</option><option value="latest">Latest available readings · no paired differences</option></select></label>
+        </div>
         <div id="comparison-body"><p role="status">Loading the archive…</p></div>
         <p class="guide">Observations use the nearest sample within 20 minutes of each hour. Differences require an Ecowitt reading within 20 minutes of the other value. Airport and agricultural sites differ in terrain, exposure and averaging periods.</p>
         <p class="guide">Each forecast uses the last eligible capture before its hour. Lead times vary. Best Match can include HRRR. Use Forecast Lab for paired accuracy scores.</p>
         <section id="current-comparison" aria-label="Current comparison"></section>
+        <section id="regional-map" aria-label="Regional station map"></section>
+        <section id="regional-radar" aria-label="Regional weather radar"></section>
       </section>
       <section id="history" class="explorer" hidden>
         <div class="lab-title"><p class="small">Colorado Front Range · Observations</p>
@@ -390,20 +407,41 @@
           <p class="small">Firestone · Colorado</p>
           <h1>Forecast Lab</h1>
           <p>Which forecasts come closest to what we measure here?</p>
-          <nav class="lab-index" aria-label="Jump to a comparison">
-            <a href="#verification">Saved forecast accuracy</a>
-            <a href="#rankings">Archive summary</a>
-            <a href="#forecast-v2">Local Forecast V2</a>
-            <a href="#model-readiness">Model readiness</a>
-            <a href="#experiment">Earlier local predictions</a>
-            <a href="#overlay">Forecasts and what happened</a>
-            <a href="#check-title">How close were we?</a>
+          <nav class="lab-index" id="lab-tabs" role="tablist" aria-label="Forecast Lab sections">
+            <button id="lab-tab-overview" role="tab" aria-controls="lab-overview" aria-selected="true">Overview</button>
+            <button id="lab-tab-accuracy" role="tab" aria-controls="lab-accuracy" aria-selected="false" tabindex="-1">Accuracy</button>
+            <button id="lab-tab-experiments" role="tab" aria-controls="lab-experiments" aria-selected="false" tabindex="-1">Experiments</button>
+            <button id="lab-tab-methodology" role="tab" aria-controls="lab-methodology" aria-selected="false" tabindex="-1">Methodology</button>
           </nav>
-          <details class="more-detail">
+          <details class="more-detail" id="station-siting">
             <summary>Station siting</summary>
             <p class="fine">An Ecowitt outdoor station measures conditions at one site. Forecasts represent a wider area. Nearby shelter can slow wind, and sunlight can warm a sensor in calm air. Mounting height, shielding and exposure haven’t been independently verified. These scores describe the fit at this station.</p>
           </details>
         </div>
+      <section id="lab-overview" role="tabpanel" aria-labelledby="lab-tab-overview">
+        <h2>One active local forecast</h2><p id="active-forecast-identity" class="guide"></p>
+        <div class="tools"><label>Measurement<select id="overview-field">
+          <option value="temperature_f">Temperature</option><option value="dew_point_f">Dew point</option>
+          <option value="humidity_pct">Humidity</option><option value="wind_mph">Wind speed</option>
+        </select></label><label>How far ahead<select id="overview-lead">
+          <option value="0-1">0–1 hour</option><option value="1-3">1–3 hours</option><option value="3-6">3–6 hours</option>
+        </select></label></div><div id="lab-overview-results" aria-live="polite"></div>
+      </section>
+      <section id="lab-accuracy" role="tabpanel" aria-labelledby="lab-tab-accuracy" hidden></section>
+      <section id="lab-experiments" role="tabpanel" aria-labelledby="lab-tab-experiments" hidden>
+        <h2>Background candidates and historical experiments</h2>
+        <p class="guide">Barefoot V2 is a background experimental candidate. It does not supply Dashboard or Compare.
+          It must demonstrate reliable gains against both NWS and persistence before promotion. Reports below use different matching rules and cannot be combined.</p>
+      </section>
+      <section id="lab-methodology" role="tabpanel" aria-labelledby="lab-tab-methodology" hidden>
+        <h2>How to read the evidence</h2>
+        <p>Average miss is mean absolute error: the typical size of a forecast's error in the displayed unit. A smaller value on a few hours is not proof of lasting skill.</p>
+        <p>Barefoot Forecast is the active adaptive method used on Dashboard and Compare. It chooses NWS, a corrected NWS forecast or persistence using only evidence available before issuance. Persistence keeps the last station reading unchanged.</p>
+        <p>Accuracy compares forecasts on the same eligible target hours. Source, measurement, horizon, sensor timestamps, saved time and data quality determine eligibility. Gaps stay missing. Recovered observations may verify past forecasts but cannot become past forecast inputs.</p>
+        <p>The saved adaptive scorecard, strict verification and historical replay have different eligibility rules. Keep their sample counts and results separate. Neighboring hours share weather; advanced statistics use three-day blocks and still do not establish independent storm counts.</p>
+        <p>Installation height, shelter and calibration affect comparisons. Pressure calibration remains unverified. NWS supplies official warnings; experimental forecasts are not warning products.</p>
+        <p class="guide">Evidence views: <a href="#experiment">Saved active forecasts</a> · <a href="#overlay">Forecast archive</a> · <a href="#rankings">Historical comparisons</a> · <a href="#model-readiness">Model readiness</a>.</p>
+      </section>
       <section id="verification" class="explorer" aria-label="Strict forecast verification">
         <div id="vf-message" role="status">Preparing the town archive…</div>
         <div class="quick-dates"><button id="vf-retry" hidden>Retry verification archive</button></div>
@@ -572,8 +610,8 @@
           <div class="section-heading">
             <div>
               <p class="eyebrow">STATION EXPERIMENT · V2</p>
-              <h2 id="v2-heading">Barefoot Local Forecast</h2>
-              <p class="subtle">We test local adjustments alongside the official forecast. Follow NWS for warnings.</p>
+              <h2 id="v2-heading">Barefoot V2 · background candidate</h2>
+              <p class="subtle">Not used on Dashboard or Compare. An NWS fallback is still this candidate's issued result. Follow NWS for warnings.</p>
             </div>
             <label class="source-picker">MEASUREMENT<select id="v2-field">
               <option value="temperature_f">Temperature</option>
@@ -643,7 +681,7 @@
           <div class="section-heading">
             <div>
               <p class="eyebrow">ADAPTIVE · EXPERIMENTAL</p>
-              <h2 id="local-title">Local predictions</h2>
+              <h2 id="local-title">Barefoot Forecast · active method</h2>
               <p class="subtle">
                 We choose between NWS, bias-corrected NWS and the latest station reading for each measurement and forecast range.
                 We use <strong>14 days</strong> to choose a method and <strong>30 days</strong> to report accuracy.

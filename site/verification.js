@@ -117,7 +117,7 @@ const verificationView = (() => {
     wind_direction_deg:['Wind direction','°'], rain_in:['Hourly rainfall','in'], pop:['Rain probability','%']
   };
   const labels={nws:'NWS',hrrr:'NOAA HRRR',gfs:'NOAA GFS Global',ifs:'ECMWF IFS',blend:'Best Match · blend',
-    local:'Local correction',adaptive:'Adaptive · experimental',last:'Persistence',normal:'Denver normal'};
+    local:'Bias-corrected NWS',adaptive:'Barefoot Forecast · active',last:'Persistence',normal:'Denver normal'};
   const el=id=>byId('vf-'+id);
   const get=id=>el(id).value;
   const set=(id,v)=>{ el(id).value=v; };
@@ -126,7 +126,7 @@ const verificationView = (() => {
   const note=(host,text)=>host.append(elt('p',text,'guide'));
   const title=(host,text)=>host.append(elt('h2',text));
   const summary=field=>field==='rain_in'?'CSI · higher is better':
-    field==='pop'?'Brier score · lower is better':'Mean absolute error · '+fields[field][1];
+    field==='pop'?'Brier score · lower is better':'Average miss · '+fields[field][1];
   let archive,key,seq=0,leads=[],sources=[],events,focusId;
   const leadName=i=>archive.edges[i]+'–'+archive.edges[i+1]+' h';
   function selectField(restore=false) {
@@ -144,15 +144,15 @@ const verificationView = (() => {
     sources=Object.keys(labels).filter(id=>available.has(id));
     el('lead').replaceChildren(...leads.map(i=>new Option(leadName(i),i)));
     if (restore && leads.includes(prior.lead)) set('lead',prior.lead);
-    else if (leads.includes(2)) set('lead',2);
+    else if (leads.includes(0)) set('lead',0);
     el('lead').disabled=!leads.length;
-    const refs=['last','nws','normal','gfs','hrrr','ifs','blend','local','adaptive'].filter(id=>available.has(id));
+    const refs=['nws','last','normal','gfs','hrrr','ifs','blend','local','adaptive'].filter(id=>available.has(id));
     el('ref').replaceChildren(...refs.map(id=>new Option(labels[id],id)));
     if (restore && refs.includes(prior.ref)) set('ref',prior.ref);
     if (['rain_in','pop'].includes(get('field')) || !refs.length)
       el('ref').replaceChildren(new Option('Unavailable',''));
     el('ref').disabled=!get('ref');
-    const enabled=sources.filter(id=>['gfs','hrrr','nws'].includes(id));
+    const enabled=sources.filter(id=>['adaptive','nws','last'].includes(id));
     if (!enabled.length && sources.length) enabled.push(sources[0]);
     el('sources').replaceChildren(elt('legend','Compare sources'));
     for (const id of sources) {
@@ -246,14 +246,19 @@ const verificationView = (() => {
         stats.map(s=>[labels[s.id],fmt(s.score,4),rows.filter(r=>r.actual).length,rows.length]));
       return;
     }
-    reportTable(host,'Error profile in '+fields[field][1],['Source','MAE','RMSE','Bias','Median |error|','P90','P95','Skill'],
+    reportTable(host,'Average forecast miss in '+fields[field][1],['Source','Average miss','Compared hours'],
+      ordered.map(s=>[labels[s.id],fmt(s.mae),s.n]));
+    const advanced=elt('details',null,'cl-notes');
+    advanced.append(elt('summary','Advanced statistics and uncertainty'));
+    host.append(advanced);
+    reportTable(advanced,'Error profile in '+fields[field][1],['Source','MAE','RMSE','Bias','Median |error|','P90','P95','Skill'],
       ordered.map(s=>[labels[s.id],...[s.mae,s.rmse,s.bias,s.median,s.p90,s.p95].map(x=>fmt(x)),
         s.id===ref?'Reference':pct(skill(s.mae,reference?.mae))]));
     const ranges=stats.flatMap(s=>s.coverage.map(x=>labels[s.id]+' · '+pct(x.level)+' interval covered '+pct(x.rate)+' of '+x.n+' readings.'));
-    note(host,ranges.join(' ') || 'Prediction interval coverage unavailable. These forecasts supplied no usable bounds.');
+    note(advanced,ranges.join(' ') || 'Prediction interval coverage unavailable. These forecasts supplied no usable bounds.');
     for (const s of stats) if (s.id!==ref && reference) {
       const ci=pairedInterval(rows,s.errors,reference.errors);
-      if (ci) note(host,labels[s.id]+' minus '+labels[ref]+' · MAE difference '+fmt(s.mae-reference.mae)+' '+fields[field][1]+
+      if (ci) note(advanced,labels[s.id]+' minus '+labels[ref]+' · MAE difference '+fmt(s.mae-reference.mae)+' '+fields[field][1]+
         ' · 95% block interval '+fmt(ci[0])+' to '+fmt(ci[1])+'.');
     }
   }
@@ -423,7 +428,7 @@ const verificationView = (() => {
       el('field').replaceChildren(...Object.entries(fields).map(([id,[label]])=>new Option(label,id)));
       if (previous) set('field',previous);
       el('controls').onchange=e=>{
-        if (e.target===el('field')) selectField();
+        if (e.target===el('field')) selectField(true);
         render();
       };
       el('reset').onclick=reset;
