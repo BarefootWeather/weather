@@ -2787,7 +2787,7 @@ function scheduleLandscape() {
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     const p = points[position];
-    const latest = !p?.forecast && p?.at === currentStatus?.latest?.observed_at;
+    const latest = Number.isFinite(p?.at) && !p.forecast && p.at === currentStatus?.latest?.observed_at;
     const now = nowSeconds();
     clearTimeout(solarTimer);
     const boundary=currentStatus?.observatory?.sun?.find(([at])=>at>now);
