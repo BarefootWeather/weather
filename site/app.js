@@ -715,7 +715,7 @@ const dateText = (at) =>
   });
 const rounded = (n) => (Number.isFinite(n) ? Number(n.toFixed(1)) : '—');
 const outlookLifetime = 1200;
-const isFresh = (at, now) => Number.isFinite(at) && at <= now + 180 && now - at <= outlookLifetime;
+const isFresh = (at, now, lifetime=outlookLifetime) => Number.isFinite(at) && at <= now + 180 && now - at <= lifetime;
 function observation(row) {
   return {
     at: row.observed_at,
@@ -1356,9 +1356,9 @@ const weatherLabels=['Clear','Mostly clear','Partly cloudy','Cloudy','Fog','Driz
 const nextDay = key => {const d=new Date(key+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
 function officialHours() {
   const now=nowSeconds(), weather=currentStatus?.forecast_weather;
-  if (weather?.hours?.length) return weather.hours.filter(r=>r.at>now && 0<=now-r.saved && now-r.saved<=8*HOUR);
+  if (weather?.hours?.length) return weather.hours.filter(r=>r.at>now && isFresh(r.saved,now,8*HOUR));
   return (currentStatus?.observatory?.forecasts?.find(s=>s.name==='NWS')?.points || [])
-    .filter(([at,saved,t])=>at>now && now-saved>=0 && now-saved<=8*HOUR && Number.isFinite(t))
+    .filter(([at,saved,t])=>at>now && isFresh(saved,now,8*HOUR) && Number.isFinite(t))
     .map(([at,saved,temperature_f,,,wind_mph])=>({at,saved,temperature_f,wind_mph}));
 }
 function weatherBriefing() {
