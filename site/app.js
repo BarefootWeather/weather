@@ -2742,6 +2742,16 @@ for (const id of ['temp', 'limit', 'gust', 'dry', 'max-temp', 'daylight', 'pop-l
     renderPlan();
   });
 if (typeof window !== 'undefined') {
+  // Reuse the header mark without a host-root favicon request on GitHub Pages.
+  const mark=document.querySelector('.brand svg')?.cloneNode(true);
+  if (mark) {
+    mark.setAttribute('stroke','#c46722');
+    const icon=document.createElement('link');
+    icon.rel='icon';
+    icon.type='image/svg+xml';
+    icon.href=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(mark)],{type:icon.type}));
+    document.head.append(icon);
+  }
   if (areaView) byId('status-label').href = '#credits';
   else {
     window.addEventListener('hashchange', revealDetails);
