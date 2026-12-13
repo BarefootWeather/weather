@@ -129,7 +129,7 @@ const verificationView = (() => {
   const el=id=>byId('vf-'+id);
   const get=id=>el(id).value;
   const set=(id,v)=>{ el(id).value=v; };
-  const fmt=(v,d=2)=>Number.isFinite(v)?v.toFixed(d):'—';
+  const fmt=(v,d=2)=>d===2?scoreText(v):Number.isFinite(v)?v.toFixed(d):'—';
   const pct=x=>Number.isFinite(x)?fmt(x*100,1)+'%':'—';
   const note=(host,text)=>host.append(elt('p',text,'guide'));
   const title=(host,text)=>host.append(elt('h2',text));
@@ -489,6 +489,7 @@ const verificationView = (() => {
     try {
       const data=await json('./data/verification.json');
       if (request!==seq) return;
+      if (olderSnapshot(data.asOf,archive?.asOf)) throw Error('Older archive');
       if (!data.fields || !Array.isArray(data.edges) || !Number.isFinite(data.asOf)) throw Error();
       keepView(()=>{
         const previous=get('field');

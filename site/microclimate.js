@@ -403,6 +403,7 @@ const microView = (() => {
     patterns('retry').hidden=el('retry').hidden=true;
     try {
       const raw=await json('./data/microclimate.json');
+      if (olderSnapshot(raw.asOf,db?.asOf)) throw Error('Older archive');
       if (raw.version!=='micro-1.0' || !raw.asOf || raw.asOf>nowSeconds()+300 || !Array.isArray(raw.hours))
         throw Error('Invalid archive');
       const q=raw.coverage;

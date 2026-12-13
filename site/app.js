@@ -76,6 +76,14 @@ function when(value) {
   return new Date(value * 1000).toLocaleString('en-US', { timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 function value(value, digits = 1) { return value == null ? '—' : Number(value).toFixed(digits); }
+// Keep strict scores unrounded for analysis. Display the same hundredth
+// after grouping by day or accumulating hourly errors in a different order.
+const hundredths = new Intl.NumberFormat('en-US', {
+  useGrouping:false, minimumFractionDigits:2, maximumFractionDigits:2,
+});
+function scoreText(n) {
+  return Number.isFinite(n) ? hundredths.format(Number(n.toFixed(10))) : '—';
+}
 function elt(tag, text, className) {
   const n = document.createElement(tag);
   if (text != null) n.textContent = String(text);
@@ -109,6 +117,9 @@ function renderHealthCards(s) {
   if (s.configured && !s.configured.station && s.mode !== 'demo') health.prepend(elt('p', 'Our station connection hasn’t been set up yet.', 'health-error'));
   if (s.configured && !s.configured.coordinates && s.mode !== 'demo') health.prepend(elt('p', 'The forecast location hasn’t been set up yet.', 'health-error'));
 }
+function olderSnapshot(next, previous) {
+  return Number.isFinite(previous) && (!Number.isFinite(next) || next < previous);
+}
 async function json(path) {
   const signal = typeof AbortSignal !== 'undefined' ? AbortSignal.timeout?.(15000) : undefined;
   const response = await fetch(`${path}?t=${Date.now()}`, { cache: 'no-store', signal });
@@ -140,12 +151,22 @@ async function loadStatus() {
     });
   }
   if (request !== statusRequest) return;
-  return keepView(()=>applyStatus(s));
+  return keepView(()=>{
+    // A Pages edge can still serve a previous publication after a newer poll.
+    // Recheck expiry against the clock without rolling back readings or selections.
+    if (s?.scope===currentStatus?.scope && olderSnapshot(s?.published_at,currentStatus?.published_at)) {
+      applyStatus(currentStatus);
+      byId('retry').hidden = false;
+      byId('status-label').textContent = 'Older update received · keeping the newer snapshot';
+      return;
+    }
+    applyStatus(s);
+  });
 }
 
 function applyStatus(s) {
-  const unchanged = currentStatus && !statusError && s?.published_at===currentStatus.published_at &&
-    JSON.stringify(s)===JSON.stringify(currentStatus);
+  const unchanged = currentStatus && !statusError && (s===currentStatus ||
+    (s?.published_at===currentStatus.published_at && JSON.stringify(s)===JSON.stringify(currentStatus)));
   statusError = false;
   byId('retry').hidden = true;
   if (areaView) {
@@ -211,9 +232,13 @@ function renderConditions(data) {
   };
   show('feels-like', data.feels_like_f, n => rounded(n) + '°F');
   show('dew-point', data.dew_point_f, n => rounded(n) + '°F');
-  show('wind-from', data.wind_direction_deg, n => compassPoint(n) + ' · ' + Math.round(n) + '°');
-  byId('wind-direction-arrow').hidden=!Number.isFinite(data.wind_direction_deg);
-  byId('wind-direction-arrow').style.transform='rotate('+(data.wind_direction_deg || 0)+'deg)';
+  const speed = currentStatus?.latest?.wind_mph;
+  const bearing = Number.isFinite(speed) && speed > 0 && Number.isFinite(data.wind_direction_deg) ?
+    data.wind_direction_deg : null;
+  byId('wind-from').textContent = speed === 0 ? 'Calm' : bearing == null ? '—' :
+    compassPoint(bearing) + ' · ' + Math.round(bearing) + '°';
+  byId('wind-direction-arrow').hidden = bearing == null;
+  byId('wind-direction-arrow').style.transform = 'rotate('+(bearing ?? 0)+'deg)';
   const absolute = Number.isFinite(data.barometer_hpa) && data.barometer_hpa > 0 ? data.barometer_hpa / HPA_PER_INHG : null;
   const temperature = currentStatus?.latest?.temperature_f;
   const estimate = estimateSeaLevelPressureInHg(absolute, temperature);
@@ -567,6 +592,7 @@ async function loadComparison(background=false) {
   let data;
   try {
     data = await json('./data/comparisons/' + query.get('metric') + '-' + query.get('horizon') + '-' + query.get('days') + '.json');
+    if (retain && olderSnapshot(data?.as_of, retain.as_of)) throw Error('Older comparison');
   } catch (error) {
     if (request !== comparisonRequest) return;
     if (retain) {
@@ -982,6 +1008,7 @@ function hourOutlook(p) {
   const row = p.outing;
   const parts = [];
   const official=officialHours().find(r=>r.at===p.at);
+  if (official && forecastDelay([{saved:official.saved}],nowSeconds())) parts.push('NWS update delayed');
   if (official?.condition_code!=null) parts.push('NWS · '+weatherLabels[official.condition_code]);
   if (official) parts.push(Number.isFinite(official.pop_pct)?value(official.pop_pct,0)+'% NWS precipitation chance':'NWS precipitation chance unavailable');
   if (row && fullReport(row, 'gust_mph')) parts.push('Model gusts to ' + rounded(row.gust_mph.max) + ' mph');
@@ -1538,6 +1565,18 @@ function forecastDifference(hours) {
   }
   return '';
 }
+// Retain the established eight-hour outlook window. Report late updates
+// separately using the same saved-time thresholds as Station Health.
+function forecastDelay(rows, now) {
+  const late=[];
+  for (const [name,label,read] of [
+    ['NWS','NWS',r=>r], ['Open-Meteo Best Match','Best Match',modelFor],
+  ]) {
+    const limit=currentStatus?.observatory?.forecasts?.find(f=>f.name===name)?.stale_after ?? 2*HOUR;
+    if (rows.some(r=>now-read(r)?.saved>limit)) late.push(label);
+  }
+  return late.length?'Delayed updates · '+late.join(' and ')+'.':'';
+}
 function weatherBriefing() {
   const now=nowSeconds(), hours=officialHours(), today=dayKey(now), tomorrow=nextDay(today);
   if (!hours.length) return null;
@@ -1556,6 +1595,8 @@ function weatherBriefing() {
   const sky=skyChange(soon);
   const time=r=>clockText(r.at)+(dayKey(r.at)===tomorrow?' tomorrow':'');
   const notes=[];
+  const delay=forecastDelay(hours.filter(r=>dayKey(r.at)<=tomorrow),now);
+  if (delay) notes.push(delay);
   if (!fresh) notes.push('Station reading out of date.');
   else {
     if (current.rain_rate_in_hr>0) notes.push('The station is recording rain.');
@@ -1628,7 +1669,8 @@ const formatAmount=n=>!Number.isFinite(n)?'—':n>0 && n<0.001?'<0.001 in':Numbe
 const modelFor=r=>isFresh(r.best_match?.saved,nowSeconds(),8*HOUR) ? r.best_match : null;
 const popText=r=>Number.isFinite(r.pop_pct)?rounded(r.pop_pct)+'%':'—';
 const tempText=r=>Number.isFinite(r.temperature_f)?rounded(r.temperature_f)+'°F':'—';
-const windText=r=>[compassPoint(r.wind_direction_deg),Number.isFinite(r.wind_mph)?rounded(r.wind_mph)+' mph':'—'].join(' ');
+const windText=r=>r.wind_mph===0?'Calm':!Number.isFinite(r.wind_mph)?'—':
+  (Number.isFinite(r.wind_direction_deg)?'from '+compassPoint(r.wind_direction_deg)+' · ':'')+rounded(r.wind_mph)+' mph';
 const chosenTimes=new Map();
 
 function temperaturePlot(rows,label,now) {
@@ -1708,9 +1750,11 @@ function temperaturePlot(rows,label,now) {
       hourZone(r.at)+' – '+hourZone(r.at+HOUR)+' · '+tempText(r)+' · '+weatherName(r)));
     if (!history) {
       const model=modelFor(r);
-      readout.append(elt('span','NWS · '+popText(r)+' chance · Wind from '+windText(r)),
+      readout.append(elt('span','NWS · '+popText(r)+' chance · '+(r.wind_mph===0?'Calm wind':'Wind '+windText(r))),
         elt('span','Best Match · Gust '+(Number.isFinite(model?.gust_mph)?rounded(model.gust_mph)+' mph':'—')+
           ' · Rain '+formatAmount(model?.rain_in)));
+      const delay=forecastDelay([r],nowSeconds());
+      if (delay) readout.append(elt('span',delay));
     }
     range.setAttribute('aria-valuetext',[...readout.children].map(el=>el.textContent).join('. '));
   }
@@ -1925,7 +1969,8 @@ function renderWeek(extra,clockOnly) {
   const now=nowSeconds(), today=dayKey(now), daily=byId('daily');
   const rows=officialHours();
   const weather=currentStatus.forecast_weather;
-  const signature=[today,rows.length,rows.filter(modelFor).length,
+  const delay=forecastDelay(rows,now);
+  const signature=[today,delay,rows.length,rows.filter(modelFor).length,
     isFresh(weather?.saved,now,8*HOUR),weather?.amounts?.filter(r=>r.end_at>now).length,statusError].join('/');
   if (clockOnly && daily.dataset.signature===signature) return;
   daily.dataset.signature=signature;
@@ -1936,7 +1981,7 @@ function renderWeek(extra,clockOnly) {
   const nws=extra?.forecasts?.find(m=>m.name==='NWS');
   byId('nws-asof').textContent='Official NWS · Firestone'+
     (rows.length?' · Latest save '+when(Math.max(...rows.map(r=>r.saved)))+' MT':'')+
-    (nws?.failed || statusError?' · Update failed':'');
+    (nws?.failed || statusError?' · Update failed':'')+(delay?' · '+delay:'');
   byId('week-key').hidden=!rows.length;
   if (!rows.length) {
     daily.append(elt('p','No recent NWS hourly forecast is available.','guide'));
@@ -1976,7 +2021,7 @@ function renderWeek(extra,clockOnly) {
     const outlook=elt('details',null,'official-hours');
     outlook.id='nws-next';
     outlook.append(elt('summary','Compare the next 24 hours · NWS','compare-hours'));
-    reportTable(outlook,'Hourly NWS forecast',['Hour · MT','Temp °F','Weather','Hourly precip.','Wind from','Saved · MT'],
+    reportTable(outlook,'Hourly NWS forecast',['Hour · MT','Temp °F','Weather','Hourly precip.','Wind','Saved · MT'],
       next.map(r=>[when(r.at),value(r.temperature_f),weatherName(r),popText(r),windText(r),when(r.saved)]));
     outlook.open=expanded.has(outlook.id);
     daily.append(outlook);
@@ -2001,9 +2046,10 @@ function sourceLines(metric) {
   const list = [{name:'Ecowitt', kind:'Station observation', failed:health('Weather station'),
     points:(currentStatus.history || []).map(r=>{
       const key=({wind_mph:'wind_at',humidity_pct:'humidity_at'})[metric] || metric+'_at';
-      const at=metric==='gust_mph'?r.gust_mph_at:metric==='dew_point_f'?
+      const at=metric==='gust_mph' || metric==='wind_direction_deg'?r[key]:metric==='dew_point_f'?
         Math.max(r.observed_at,r.humidity_at??r.observed_at):r[key]??r.observed_at;
-      const valid=Number.isFinite(at) && at>0 && Math.abs(at-r.observed_at)<=720 && at<=nowSeconds();
+      const valid=Number.isFinite(at) && at>0 && Math.abs(at-r.observed_at)<=720 && at<=nowSeconds() &&
+        (metric!=='wind_direction_deg' || r.wind_mph>0);
       return {at,v:valid?r[metric]:null,recovered:r.recovered};
     })}];
   for (const row of [...extra?.stations || [], ...extra?.forecasts || []]) {
@@ -2027,6 +2073,8 @@ function legendItem(s) {
 const archiveSources = new Set(enabled);
 const archiveFields = {};
 const comparisonFields = new Set(['temperature_f','dew_point_f','humidity_pct','wind_mph','gust_mph']);
+const stationFields = [...comparisonFields,'pressure_hpa','barometer_hpa','solar_wm2','uv_index',
+  'feels_like_f','wind_direction_deg'];
 const sourcesExpanded = {};
 function sourceControls(lines,key,selected) {
   const group = elt('details',null,'legends');
@@ -2116,7 +2164,7 @@ function currentComparison(lines, metric) {
 function selectRange(key, comparing) {
   const from = byId(key+'-from'), to = byId(key+'-to');
   const range = byId(key+'-range').value;
-  const hour = Math.floor(currentStatus.published_at / HOUR) * HOUR;
+  const hour = Math.floor(nowSeconds() / HOUR) * HOUR;
   const step = comparing ? HOUR : 900;
   const bound = Math.floor(currentStatus.published_at / step) * step;
   const upcoming=key==='comparison' && byId('comparison-period').value==='upcoming';
@@ -2178,8 +2226,8 @@ function graph(host, label, lines, timestamps, diff, options = {}) {
   }
   const low = nums.reduce((a,b)=>Math.min(a,b)), high = nums.reduce((a,b)=>Math.max(a,b));
   const base = options.positive && !diff;
-  const half = base ? Math.max(0.1,high*0.53) : Math.max(1,Math.ceil((diff ? Math.max(-low,high) : (high-low)/2)*1.05));
-  const center = diff ? 0 : base ? half : (low+high)/2;
+  const half = options.bearings ? 180 : base ? Math.max(0.1,high*0.53) : Math.max(1,Math.ceil((diff ? Math.max(-low,high) : (high-low)/2)*1.05));
+  const center = options.bearings ? 180 : diff ? 0 : base ? half : (low+high)/2;
   const y = v => 12 + (h-43)*(center+half-v)/(2*half);
   for (let j=-2;j<=2;j++) {
     const n = center + j*half/2;
@@ -2215,7 +2263,7 @@ function graph(host, label, lines, timestamps, diff, options = {}) {
       if (options.pointsOnly || (first && !Number.isFinite(vs[i+1])) || vs.length <= 30)
         plot.append(svg('circle',{cx:x(i),cy:y(n),r:2.6,fill:s.color}));
     });
-    plot.append(svg('path',{d,stroke:s.color,'stroke-width':s.name==='Ecowitt'?2.7:1.9,
+    if (!options.pointsOnly) plot.append(svg('path',{d,stroke:s.color,'stroke-width':s.name==='Ecowitt'?2.7:1.9,
       'stroke-dasharray':s.dash || 'none',fill:'none','stroke-linejoin':'round'}));
     const dot = svg('circle',{r:4,fill:s.color,stroke:'#fff','stroke-width':1.6});
     markers.push({dot,vs});
@@ -2253,7 +2301,9 @@ function interactiveChart(host, lines, timestamps, field, comparing, key) {
   slider.id=key+'-inspection';
   const positionKey=inspectionKey(key);
   const other = lines.filter(s=>s.name !== 'Ecowitt');
-  const top = graph(host, name+' · '+unit,lines,timestamps,false);
+  const bearings = field==='wind_direction_deg';
+  if (bearings) host.append(elt('p','Wind comes from the direction shown, clockwise from north. Calm winds have no bearing.','guide'));
+  const top = graph(host, name+' · '+unit,lines,timestamps,false,{bearings,pointsOnly:bearings});
   if (!top) return;
   host.insertBefore(readout,top.plot);
   host.append(slider);
@@ -2272,7 +2322,7 @@ function interactiveChart(host, lines, timestamps, field, comparing, key) {
       const p = s.values[i];
       const delta = p?.delta != null ? ' (Δ '+signed(p.delta)+')' : '';
       const type = !comparing ? '' : s.name === 'Barefoot Forecast' ? ' prediction' : s.forecast ? ' forecast' : ' obs.';
-      const label = s.name + type + ' ' + (p ? value(p.v)+' '+unit+delta+' · '+clockText(p.at)+(p.recovered?' · Recovered from station history':'') : '—');
+      const label = s.name + type + ' ' + (p ? (bearings?compassPoint(p.v)+' ':'')+value(p.v)+' '+unit+delta+' · '+clockText(p.at)+(p.recovered?' · Recovered from station history':'') : '—');
       const item = elt('span',label);
       item.style.borderColor = s.color;
       if (p?.saved) item.title = 'Forecast saved '+when(p.saved)+' MT';
@@ -2356,7 +2406,10 @@ function renderExplorer(key) {
   host.replaceChildren();
   if (comparing) {
     host.append(sourceControls(lines,key,selected));
-    if (live) currentComparison(lines,metric);
+    if (live) {
+      host.dataset.hour=String(Math.floor(nowSeconds()/HOUR));
+      currentComparison(lines,metric);
+    }
   } else {
     dailyHistory(!range ? [] : (currentStatus.history || []).filter(r => r.observed_at >= range.start &&
       r.observed_at < range.stop+range.step).map(r=>({...r,at:r.observed_at})));
@@ -2401,7 +2454,8 @@ function displayHealth(extra) {
   const wasOpen = openSections(byId('coverage-report'));
   const coverage = byId('coverage-report'), avail = byId('availability');
   const last = s.sources.find(r=>r.source === 'Weather station' || r.source.startsWith('Ecowitt '));
-  byId('collection-time').textContent = 'Station collected '+when(last?.last_success_at)+' · Observed '+when(s.latest?.observed_at);
+  byId('collection-time').textContent = 'Snapshot '+when(s.published_at)+' · Station collected '+
+    when(last?.last_success_at)+' · Observed '+when(s.latest?.observed_at)+' MT';
   coverage.replaceChildren();
   avail.replaceChildren();
   if (!extra) return coverage.append(elt('p','Coverage information unavailable.','guide'));
@@ -2442,7 +2496,9 @@ function displayHealth(extra) {
   const fresh = forecasts.filter(f=>f.points.some(([at,saved])=>at>now && isFresh(saved,now,f.stale_after ?? 8*HOUR)));
   const local = s.local_predictions;
   const matches = local?.accuracy?.recorded?.temperature_f?.['0-1']?.matched_hours;
-  const poll = last?.last_error ? 'Latest station request failed.' : !last?.last_success_at ? 'Waiting for the first check.' :
+  const delayed = !isFresh(s.published_at,now);
+  const poll = delayed ? 'Snapshot delayed. Newer station checks cannot be confirmed.' :
+    last?.last_error ? 'Latest station request failed.' : !last?.last_success_at ? 'Waiting for the first check.' :
     isFresh(last.last_success_at,now) ? 'Latest station check succeeded.' : 'Station check overdue.';
   for (const [heading,text] of [
     ['Collection',poll+' '+(isFresh(s.latest?.observed_at,now)?'Reading current.':'No recent live reading.')],
@@ -2491,7 +2547,7 @@ function displayHealth(extra) {
     const newest = s.forecast ? Math.max(...points.map(p=>p.saved)) : points.at(-1)?.at;
     const ttl = s.name === 'Barefoot Forecast' ? 1200 : s.forecast ? (s.ttl ?? 8*HOUR) : 2*HOUR;
     const state = !points.length ? 'Unavailable' : Math.max(0,Math.floor((now-newest)/60))+' min old'+(now-newest>ttl?' · Stale':'');
-    const availability = s.forecast ? points.filter(p=>p.at>now && now-p.saved<=ttl).length+' future hours' : points.length+' readings';
+    const availability = s.forecast ? points.filter(p=>p.at>now && now-p.saved<=ttl).length+' fresh future hours' : points.length+' readings';
     const checked = s.checked ? ' · Checked '+when(s.checked) : '';
     return [s.name, s.kind, points.length ? when(newest) : '—',availability, state+checked+(s.failed?' · Update failed':'')];
   });
@@ -2582,12 +2638,18 @@ function updateClock() {
   if (!byId('lab').hidden) {
     renderLocalPredictions();
     if (!byId('lab-accuracy').hidden) verificationView.load(currentStatus.published_at);
+    if (!byId('lab-experiments').hidden) {
+      performanceView.load(currentStatus.published_at);
+      microView.load(currentStatus.published_at);
+    }
   }
   if (!byId('updates').hidden) displayHealth(extra);
   if (!byId('comparison').hidden) {
-    currentComparison(sourceLines(byId('comparison-field').value),byId('comparison-field').value);
     const stale=nowSeconds()-currentStatus.published_at>outlookLifetime;
-    if (stale!==!!byId('comparison-stale')) renderExplorer('comparison');
+    if (stale!==!!byId('comparison-stale') ||
+        (byId('comparison-period').value==='upcoming' && byId('comparison-body').dataset.hour!==String(Math.floor(nowSeconds()/HOUR))))
+      renderExplorer('comparison');
+    else currentComparison(sourceLines(byId('comparison-field').value),byId('comparison-field').value);
     regionalMap.render();
   }
   if (!byId('history').hidden) {
@@ -2647,7 +2709,7 @@ function setupViews() {
   for (const id of ['comparison-period','comparison-reading-mode']) byId(id).onchange=()=>{if (currentStatus) renderExplorer('comparison');};
   for (const key of ['comparison','history']) {
     const select = byId(key+'-field');
-    for (const field of key==='comparison'?comparisonFields:Object.keys(units).slice(0,8)) {
+    for (const field of key==='comparison'?comparisonFields:stationFields) {
       const [name,unit] = units[field];
       const label=field==='pressure_hpa'?'Relative pressure · unverified':name;
       select.add(new Option(label+' · '+unit,field));

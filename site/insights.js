@@ -16,7 +16,7 @@ const Journal = (() => {
   const lead=n=>['0–1','1–3','3–6'][n]+' h';
   const range=(a,b)=>a===b?a:a+' – '+b;
   const span=e=>range(dayKey(e.start),dayKey(e.end));
-  const scores=e=>'Barefoot '+value(e.adaptive,2)+'°F · NWS '+value(e.nws,2)+'°F · persistence '+value(e.last,2)+'°F';
+  const scores=e=>'Barefoot '+scoreText(e.adaptive)+'°F · NWS '+scoreText(e.nws)+'°F · persistence '+scoreText(e.last)+'°F';
   const field=e=>kinds[e.kind][2] || 'temperature_f';
   const category=e=>kinds[e.kind][1];
   function describe(e) {
@@ -52,8 +52,8 @@ const Journal = (() => {
       case 'repeat':text=span(e)+' · '+v+' readings flagged after six hours of identical temperatures. A repeat alone cannot establish sensor failure.';break;
       default: {
         const metric=e.kind==='bias'?'Barefoot ran '+magnitude+'°F '+(v>0?'warm':'cold')+' on average':
-          e.kind==='shift'?'Barefoot’s average miss changed from '+value(e.previous,2)+'°F the week before to '+value(e.adaptive,2)+'°F':
-          'Barefoot missed by '+value(e.adaptive,2)+'°F on average';
+          e.kind==='shift'?'Barefoot’s average miss changed from '+scoreText(e.previous)+'°F the week before to '+scoreText(e.adaptive)+'°F':
+          'Barefoot missed by '+scoreText(e.adaptive)+'°F on average';
         text=span(e)+' · '+lead(e.lead)+' ahead · '+metric+' across '+e.n+' strict matches.';
       }
     }
@@ -95,11 +95,13 @@ const Journal = (() => {
 })();
 
 // One published archive, with independent filters and selected periods for the two views.
-let journalRequest;
+let journalRequest, latestJournalTime;
 function journalData(timestamp,force) {
   if (force || !journalRequest || journalRequest.timestamp!==timestamp) {
     const promise=json('./data/insights.json').then(data=>{
-      if (!Array.isArray(data.days) || !Array.isArray(data.events) || !Number.isFinite(data.asOf)) throw Error();
+      if (!Array.isArray(data.days) || !Array.isArray(data.events) || !Number.isFinite(data.asOf) ||
+          olderSnapshot(data.asOf,latestJournalTime)) throw Error();
+      latestJournalTime=data.asOf;
       return data;
     }).catch(error=>{
       if (journalRequest?.promise===promise) journalRequest=null;

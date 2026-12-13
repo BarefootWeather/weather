@@ -478,6 +478,7 @@ const climateView = (() => {
     byId('climate-retry').hidden=true;
     try {
       const raw=await json('./data/climate.json');
+      if (olderSnapshot(raw.asOf,db?.asOf)) throw Error('Older archive');
       const fresh=!db;
       if (!raw.asOf || raw.asOf>nowSeconds()+300) throw new Error('Invalid snapshot');
       keepView(()=>{
