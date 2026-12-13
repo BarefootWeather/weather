@@ -11,13 +11,13 @@
       name="description"
       content="Firestone station readings, regional observations, local forecasts and forecast verification on Colorado’s Front Range."
     />
-    <link rel="stylesheet" href="./style.css?v=56513ee8d079" />
+    <link rel="stylesheet" href="./style.css?v=47addd675254" />
     <script src="./verification.js?v=553c96634911" defer></script>
-    <script src="./microclimate.js?v=0dfd620ae278" defer></script>
-    <script src="./climate.js?v=8b002b6beb29" defer></script>
+    <script src="./microclimate.js?v=d326c7c40f69" defer></script>
+    <script src="./climate.js?v=6d7936d03575" defer></script>
     <script src="./regional.js?v=936eb5da06d1" data-geography="./front-range.json?v=0bce18367685" defer></script>
-    <script src="./insights.js?v=4b32de7b7ae3" defer></script>
-    <script src="./app.js?v=cea55ae285d4" defer></script>
+    <script src="./insights.js?v=49a3420ef688" defer></script>
+    <script src="./app.js?v=2a223baa75a5" defer></script>
   </head>
   <body id="now">
     <div id="view-notice" role="status" aria-atomic="true"></div>
@@ -40,7 +40,7 @@
           </div>
           <nav aria-label="Weather views" id="views">
             <a href="#now" id="now-link" aria-current="page">Dashboard</a>
-            <a href="#comparison" id="comparison-link">Compare</a>
+            <a href="#live-regional" id="comparison-link">Live &amp; Regional</a>
             <a href="#history" id="history-link">History</a>
             <a href="#lab" id="lab-link">Forecast Lab</a>
             <a href="#updates" id="updates-link">Station Health</a>
@@ -130,22 +130,22 @@
       </div>
     </section>
     <!-- station strip -->
-    <section class="station wrap" aria-label="Latest station readings">
+    <section id="latest-at-station" class="station wrap" aria-label="Latest station readings">
       <div class="station-head">
         <h2 class="small">Latest at the station</h2>
         <p id="read-time"></p>
         <p id="station-summary" hidden></p>
         <p id="rain-summary" hidden>
-          <span id="current-rain"></span> · <span id="rain-rate"></span>
+          <span id="current-rain"></span> <span id="rain-rate"></span>
         </p>
       </div>
       <dl id="conditions">
         <div><dt>Feels like</dt><dd id="feels-like">—</dd></div>
         <div><dt>Dew point</dt><dd id="dew-point">—</dd></div>
         <div><dt>Wind from</dt><dd><span id="wind-direction-arrow" aria-hidden="true">↑</span> <span id="wind-from">—</span></dd></div>
-        <div><dt>Station pressure</dt><dd id="pressure">—</dd></div>
-        <div><dt>Sea-level pressure</dt><dd id="sea-level-pressure">Pending verification</dd></div>
         <div><dt>Reported pressure · 3 hr change</dt><dd id="pressure-change">—</dd></div>
+        <div><dt>Station pressure</dt><dd id="pressure">—</dd></div>
+        <div><dt>Estimated SLP</dt><dd id="sea-level-pressure">—</dd></div>
         <div><dt>UV index</dt><dd id="uv">—</dd></div>
         <div><dt>Solar</dt><dd id="solar">—</dd></div>
       </dl>
@@ -153,9 +153,9 @@
         <p>Station pressure uses Ecowitt's absolute-pressure sensor. Sea-level calibration has not been verified.
           The provider's relative-pressure reading is <span id="reported-pressure">unavailable</span>.
           Its three-hour change describes that same reported series; it is not a regional pressure comparison.</p>
+        <p>Estimated sea-level pressure (SLP) uses absolute pressure, Firestone’s approximate elevation (1,515 m) and <span id="slp-temperature">outdoor temperature</span>. It is a calculated estimate, not a calibrated reading.</p>
       </details>
       <div id="temperature-trend" class="temperature-trend"></div>
-      <a class="region-link" href="#regional-map">Regional observations and radar →</a>
     </section>
     <!-- end station strip -->
     <main class="page wrap">
@@ -248,31 +248,30 @@
         </div>
       </section>
       <!-- station panels -->
-      <section id="local-insights" aria-labelledby="insights-heading"><h2 id="insights-heading">Local Weather Insights</h2><div id="insights-list"></div><a class="archive-link" href="#insights">Browse the weather journal →</a></section>
-      <section id="comparison" class="explorer" hidden>
+      <section id="local-insights" aria-labelledby="insights-heading"><h2 id="insights-heading">Local Weather Insights</h2><div id="insights-list"></div></section>
+      <section id="comparison" aria-labelledby="live-regional" class="explorer" hidden>
         <div class="lab-title"><p class="small">Firestone · Mountain time</p>
-          <h1>Compare</h1><p>Explore measured conditions alongside forecasts saved before each target hour.</p></div>
+          <h1 id="live-regional">Live &amp; Regional</h1><p>Explore measured conditions alongside forecasts saved before each target hour.</p></div>
         <div class="tools">
           <label>Measurement<select id="comparison-field"></select></label>
           <label>Range<select id="comparison-range">
             <option value="1">24 hours</option><option value="7">7 days</option>
-            <option value="30">30 days</option><option value="custom">Custom</option>
           </select></label>
-          <label>From<input id="comparison-from" type="date"></label>
-          <label>Through<input id="comparison-to" type="date"></label>
-        </div>
-        <div class="tools">
           <label>Chart period<select id="comparison-period"><option value="history">Historical comparison · through now</option><option value="upcoming">Upcoming forecasts · next six hours</option></select></label>
           <label>Observation table<select id="comparison-reading-mode"><option value="matched">Time-matched observations</option><option value="latest">Latest readings · unpaired</option></select></label>
         </div>
         <div id="comparison-body"><p role="status">Loading the archive…</p></div>
-        <p class="guide">Observations use the nearest sample within 20 minutes of each hour. Differences require an Ecowitt reading within 20 minutes of the other value. CoAgMET hourly averages are shown without point differences. Airport and agricultural sites differ in terrain and exposure.</p>
-        <p class="guide">Each forecast uses the last eligible capture before its hour. Lead times vary. Best Match can include HRRR. Use Forecast Lab for paired accuracy scores.</p>
         <section id="current-comparison" aria-label="Current comparison"></section>
+        <details class="method-disclosure" id="matching-method">
+          <summary>How observations and forecasts are matched</summary>
+          <p id="comparison-note"></p>
+          <p>Observations use the nearest sample within 20 minutes of each hour. Differences require an Ecowitt reading within 20 minutes of the other value. CoAgMET hourly averages are shown without point differences. Airport and agricultural sites differ in terrain and exposure.</p>
+          <p>Each forecast uses the last eligible capture before its hour. Lead times vary. Best Match can include HRRR. Use Forecast Lab for paired accuracy scores.</p>
+        </details>
         <section id="regional-map" aria-labelledby="map-title">
           <p class="eyebrow">COLORADO · FRONT RANGE</p>
           <h2 id="map-title">Regional observations</h2>
-          <p class="guide">Select a station to explore its readings. Ecowitt marks Firestone town center only.</p>
+          <p class="guide">Select a station to see its readings, with Ecowitt shown only at Firestone town center.</p>
           <div class="map-settings">
             <label>Map measurement<select id="map-field"></select></label>
             <label>Station<select id="map-station"></select></label>
@@ -321,7 +320,7 @@
             <div id="radar-legend"></div>
             <p class="guide">Radar shows echoes above ground. It can’t confirm rain or snow at the surface. A blank or unavailable image doesn’t mean dry weather. <a href="https://radar.weather.gov/" rel="noreferrer">Open NWS radar ↗</a></p>
           </section>
-          <details class="cl-notes" id="map-notes"><summary>Map key, timing and sources</summary>
+          <details class="method-disclosure" id="map-notes"><summary>Map key, timing and sources</summary>
             <p>Gold roads mark interstates. Lighter roads mark other major routes. Dashed lines are county boundaries. Green shading deepens from the plains into the foothills at 1,500, 1,650, 1,850 and 2,200 m. The highest terrain turns slate at 2,700 m and pale at 3,300 m.</p>
             <p>North is up. Wind arrows point toward the direction wind comes from. “Stale” means over 20 minutes for Ecowitt or two hours for regional reports. Ages are relative to the selected replay time, or to your device clock in the latest view. Temperature differences use Ecowitt within 12 minutes of the regional observation. Recovered readings can appear in replay.</p>
             <p>Map adapted from <a href="https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.2025.html">U.S. Census Bureau TIGER/Line</a> and <a href="https://www.usgs.gov/3d-elevation-program">USGS 3DEP</a>. Station catalogs from <a href="https://api.weather.gov/stations/KEIK">NWS</a> and <a href="https://coagmet.colostate.edu/station/index">CoAgMET</a>. Radar from <a href="https://www.weather.gov/gis/cloudgiswebservices">NOAA/NWS</a> and the <a href="https://mesonet.agron.iastate.edu/docs/nexrad_mosaic/">Iowa Environmental Mesonet at Iowa State University</a>.</p>
@@ -333,18 +332,19 @@
           <h1>History</h1></div>
         <div class="history-nav" role="group" aria-label="History views">
           <button id="climate-link" aria-controls="climate" aria-pressed="true">Climate explorer</button>
-          <button id="insights-link" aria-controls="insights" aria-pressed="false">Insights</button>
-          <button id="journal-link" aria-controls="station-log" aria-pressed="false">Station journal</button>
+          <button id="insights-link" aria-controls="insights" aria-pressed="false">Weather journal</button>
+          <button id="journal-link" aria-controls="station-log" aria-pressed="false">Observation archive</button>
           <button id="profile-link" aria-controls="microclimate" aria-pressed="false">Microclimate</button>
           <button id="events-link" aria-controls="events" aria-pressed="false">Weather events</button>
         </div>
         <section id="insights" hidden aria-labelledby="in-heading">
           <h2 id="in-heading">Weather journal</h2>
+          <p class="guide">Browse local weather findings and the observations behind them by day, week or month.</p>
           <div class="tools">
             <label>View<select id="in-grain"><option value="day">Daily</option><option value="week">Weekly</option><option value="month">Monthly</option></select></label>
             <label>From<input id="in-from" type="date"></label>
             <label>Through<input id="in-to" type="date"></label>
-            <label>Findings<select id="in-category"><option value="">All categories</option><option value="weather">Weather events</option><option value="regional">Regional differences</option><option value="climate">Climate normals</option><option value="forecast">Forecast performance</option><option value="quality">Measurement quality</option></select></label>
+            <label>Findings<select id="in-category"><option value="">All categories</option><option value="weather">Weather events</option><option value="regional">Regional differences</option><option value="climate">Climate normals</option><option value="quality">Measurement quality</option></select></label>
             <label>Measurement<select id="in-field"><option value="">All measurements</option><option value="temperature_f">Temperature</option><option value="wind_mph">Wind speed</option><option value="gust_mph">Gusts</option><option value="rain_in">Rain gauge</option></select></label>
             <button id="in-reset">Reset filters</button>
           </div>
@@ -357,12 +357,11 @@
           </div>
           <div id="in-summary"></div>
           <div id="in-results"></div>
-          <details class="cl-notes" id="in-method">
+          <details class="method-disclosure" id="in-method">
             <summary>How to read these findings</summary>
             <p>Dates follow Mountain time. Weeks begin on Monday. Highs, lows and the mean of the last valid readings in each quarter hour require a finished day with at least 90% coverage and no long temperature repeats. A sample can miss a peak. Gauge estimates require a nondecreasing counter reported in the final 15 minutes and may include melt.</p>
             <p>Rapid changes span 50–70 minutes with no gaps over 30 minutes. Overnight cooling compares readings near 8 pm and 6 am. The reference for a temperature departure is the NOAA 1991–2020 daily normal at Brighton 3 SE, compared with the midpoint of the local high and low. The sites and reporting days differ.</p>
             <p>Airport differences use readings within 12 minutes of each other and the hour. Sites and wind exposure differ. A recurring wind difference needs 24 pairs across four dates in a completed week with at least 75% agreeing in direction.</p>
-            <p>Strict verification uses the same observed hours and lead range for all three sources. Persistence holds the last eligible reading. Neither replay nor background experiments enter these results. A short run of lower errors does not establish improvement. The separate saved adaptive scorecard is in Forecast Lab.</p>
           </details>
         </section>
         <div id="mc-status" hidden>
@@ -370,6 +369,8 @@
           <button id="mc-retry" hidden>Retry history</button>
         </div>
         <section id="microclimate" hidden aria-label="Microclimate profile">
+          <h2>Microclimate</h2>
+          <p class="guide">See how conditions at the station differ from nearby airports by season and time of day.</p>
           <div id="mc-profile" hidden>
             <div class="tools">
               <label>Compare Ecowitt with<select id="mc-peer"></select></label>
@@ -385,16 +386,18 @@
               </select></label>
             </div>
             <div id="mc-findings" aria-live="polite"></div>
-            <details class="cl-notes"><summary>How to interpret these comparisons</summary>
+            <details class="method-disclosure" id="mc-method"><summary>How to interpret these comparisons</summary>
+              <p id="mc-coverage"></p>
               <p>Each row uses its own paired hours. Differences are Ecowitt minus the selected source. The middle half shows the 25th to 75th percentiles of observed differences. It does not estimate confidence. Adjacent hours often share the same weather. Exposure, instrument calibration, height and distance can all affect differences.</p>
               <p>Point observations must lie within 12 minutes of the hour and of one another. We use the latest eligible forecast saved before the measurement, up to 72 hours ahead. Forecast differences include model error. Best Match can share inputs with other models.</p>
               <p>Temperature rates use measured intervals of 50–70 minutes with no gap over 30 minutes and both hourly targets in daylight or darkness. Paired rates use two airport samples or a single forecast issue covering both hours. Air near freezing does not establish surface frost. No independent sky or front labels are available.</p>
               <p>Rain uses warm, complete gauge hours and compatible hourly forecasts. Snowmelt can still affect the gauge. Empty rows mean there are no matching pairs.</p>
             </details>
-            <details class="cl-notes"><summary>Saved V2 performance watch</summary><div id="mc-watch"></div></details>
           </div>
         </section>
         <section id="events" hidden aria-label="Weather events">
+          <h2>Weather events</h2>
+          <p class="guide">Choose an episode to replay the readings and forecasts around it.</p>
           <div id="mc-events" hidden>
             <div class="tools">
               <label>Event type<select id="mc-kind"></select></label>
@@ -416,7 +419,8 @@
               </div>
               <div id="mc-chart"></div><div id="mc-results"></div>
             </div>
-            <details class="cl-notes"><summary>Event definitions and timing</summary>
+            <details class="method-disclosure" id="event-method"><summary>Event definitions and timing</summary>
+              <p id="event-coverage"></p>
               <p>These are exploratory thresholds, separate from official NWS alerts. Episodes group consecutive qualifying readings no more than 30 minutes apart, or consecutive warm rain hours. A gap can split a system. The count of UTC three-day blocks containing first detections describes time coverage. Multiple blocks can still share a weather system. First and last detections may miss the true boundaries.</p>
               <p>Changes use readings about one or three hours apart (±10 min), without gaps over 30 minutes. Changes of opposite sign start separate episodes. Pressure calibration is unverified. A temperature swing alone cannot identify a front.</p>
               <p>Rain requires a continuous counter and temperatures above 34°F in both half hours. Rain times mark the end of each hour. Gusts need a separate sensor timestamp. Compare wind speed for context only. Pressure and gusts have no equivalent verified forecast here.</p>
@@ -426,6 +430,8 @@
           </div>
         </section>
         <section id="climate" aria-label="Regional climate explorer">
+          <h2>Climate explorer</h2>
+          <p class="guide">Compare local observations with regional records or the long-term averages at Brighton 3 SE.</p>
           <div id="climate-message" role="status">Loading daily records…</div>
           <button id="climate-retry" hidden>Retry archive</button>
           <div id="climate-ready" hidden>
@@ -452,8 +458,10 @@
             <p id="cl-origin" class="guide"></p>
             <div id="cl-summary"></div>
             <div id="cl-plot"></div>
-            <p id="cl-method" class="guide"></p>
-            <details class="cl-notes"><summary>Sources, coverage &amp; definitions</summary>
+            <div class="line-head"><h2>Period details</h2><button id="cl-csv">Download CSV ↓</button></div>
+            <div id="cl-table"></div>
+            <details class="method-disclosure" id="cl-definitions"><summary>Sources, coverage &amp; definitions</summary>
+              <p id="cl-method"></p>
               <div id="cl-inventory"></div>
               <p>Ecowitt records use Mountain civil time, including daylight saving. A full day has 92, 96 or 100 quarters. Each temperature or sensor summary needs at least 90% coverage for that field. The journal retains partial readings. Rain is the final daily counter within 15 minutes of midnight. Snow and delayed melt can distort it.</p>
               <p><a href="https://www.ncei.noaa.gov/pub/data/ghcn/daily/all/USC00050950.dly">Brighton 3 SE · GHCN-Daily</a> is about 21 km from central Firestone at 1,532 m. Reporting days can end in the morning. Precipitation includes liquid equivalent. Snowfall is depth. Trace amounts count as zero in sums and are flagged in CSV. Missing and failed quality checks are excluded.</p>
@@ -462,45 +470,26 @@
               <p>The shaded range uses the 10th and 90th percentiles of Brighton’s observed daily midpoints on the same date in 1991–2020. It requires 20 years and uses linear interpolation between ranked values. Warm and cold counts use strict crossings. This is historical spread, not forecast uncertainty. A freeze means a low at or below 32°F. Near freezing means above 32°F through 36°F. Neither proves surface frost.</p>
               <p>Weeks start Monday. Seasons start in December, March, June and September. Local observation dates and regional reporting dates can cover different hours. Year comparisons match month and day, omitting unmatched leap days. Site differences include exposure and sensor effects.</p>
             </details>
-            <div class="line-head"><h2>Period details</h2><button id="cl-csv">Download CSV ↓</button></div>
-            <div id="cl-table"></div>
           </div>
         </section>
-        <section id="station-log" aria-label="Station journal" hidden>
-        <p class="guide">Explore 30 days of Ecowitt measurements in Mountain time. Gaps mark missing samples.</p>
-        <div class="tools">
-          <label>Measurement<select id="history-field"></select></label>
-          <label>Range<select id="history-range">
-            <option value="1">24 hours</option><option value="7">7 days</option>
-            <option value="30">30 days</option><option value="custom">Custom</option>
-          </select></label>
-          <label>From<input id="history-from" type="date"></label>
-          <label>Through<input id="history-to" type="date"></label>
-        </div>
-        <div id="history-body"><p role="status">Loading the archive…</p></div>
-      <section class="journal" aria-labelledby="journal-title">
-        <div class="row">
-          <div>
-            <p class="small">Last 30 days</p>
-            <h2 id="journal-title">Weather journal</h2>
+        <section id="station-log" aria-label="Observation archive" hidden>
+          <h2>Observation archive</h2>
+          <p class="guide">Inspect station readings or compare them with nearby observations and saved forecasts over the past 30 days.</p>
+          <div class="tools">
+            <label>Chart<select id="history-mode"><option value="station">Station readings</option><option value="comparison">Compare sources</option></select></label>
+            <label>Measurement<select id="history-field"></select></label>
+            <label>Range<select id="history-range">
+              <option value="1">24 hours</option><option value="7">7 days</option>
+              <option value="30">30 days</option><option value="custom">Custom</option>
+            </select></label>
+            <label>From<input id="history-from" type="date"></label>
+            <label>Through<input id="history-to" type="date"></label>
           </div>
-          <div class="rail">
-            <button id="older" aria-label="Previous recorded day">←</button
-            ><select id="day" aria-label="Journal date"></select
-            ><button id="newer" aria-label="Next recorded day">→</button>
-          </div>
-        </div>
-        <p id="entry" aria-live="polite"></p>
-        <div class="journal-hours" aria-label="Hourly readings and time scale" role="region" tabindex="0">
-        <div id="bars" role="group" aria-label="Temperature by hour"></div>
-        <div class="axis">
-          <span>Midnight</span><span>6 am</span><span>Noon</span><span>6 pm</span><span>12</span>
-        </div>
-        </div>
-        <p id="sample" aria-live="polite"></p>
-        <p class="fine" id="coverage"></p>
-      </section>
-        <section id="daily-history" aria-label="Daily station summaries"></section>
+          <div id="history-body"><p role="status">Loading the archive…</p></div>
+          <details class="method-disclosure" id="archive-method" hidden>
+            <summary>How observations and forecasts are matched</summary>
+          </details>
+          <section id="daily-history" aria-label="Daily station summaries"></section>
         </section>
       </section>
       <div id="lab" hidden>
@@ -533,16 +522,64 @@
       </section>
       <section id="lab-experiments" role="tabpanel" aria-labelledby="lab-tab-experiments" hidden>
         <h2>Background candidates and historical experiments</h2>
-        <p class="guide">Barefoot V2 is a background experimental candidate. It does not supply Dashboard or Compare.
+        <p class="guide">Barefoot V2 is a background experimental candidate. It does not supply Dashboard or Live &amp; Regional.
           It must demonstrate reliable gains against both NWS and persistence before promotion. Reports below use different matching rules and cannot be combined.</p>
+        <section id="forecast-performance" class="explorer" aria-labelledby="performance-heading">
+          <h2 id="performance-heading">Forecast performance</h2>
+          <p class="guide">Compare Barefoot, NWS and persistence on the same temperature observations.</p>
+          <div class="tools">
+            <label>View<select id="perf-grain"><option value="day">Daily</option><option value="week">Weekly</option><option value="month">Monthly</option></select></label>
+            <label>From<input id="perf-from" type="date"></label>
+            <label>Through<input id="perf-to" type="date"></label>
+            <button id="perf-reset">Reset filters</button>
+          </div>
+          <p id="perf-message" class="guide" role="status"></p>
+          <button id="perf-retry" hidden>Retry forecast performance</button>
+          <div id="perf-nav" hidden>
+            <button id="perf-prev" aria-label="Previous period">←</button>
+            <select id="perf-period" aria-label="Forecast performance period"></select>
+            <button id="perf-next" aria-label="Next period">→</button>
+          </div>
+          <div id="perf-summary"></div>
+          <div id="perf-results"></div>
+          <details class="method-disclosure" id="perf-method">
+            <summary>How to read these findings</summary>
+            <p>Strict verification uses the same observed hours and lead range for all three sources. Persistence holds the last eligible reading. Neither replay nor background experiments enter these results. A short run of lower errors does not establish improvement. The separate saved adaptive scorecard is in Forecast Lab.</p>
+          </details>
+        </section>
+        <section id="forecast-patterns" class="explorer" aria-labelledby="patterns-title">
+          <h2 id="patterns-title">Forecast differences by season and time of day</h2>
+          <p class="guide">Explore how saved forecasts differed from the station in matching hours.</p>
+          <p id="patterns-message" class="guide" role="status"></p>
+          <button id="patterns-retry" hidden>Retry comparisons</button>
+          <div id="patterns-profile" hidden>
+            <div id="patterns-findings" aria-live="polite"></div>
+            <details class="method-disclosure" id="patterns-method">
+              <summary>How to interpret these comparisons</summary>
+              <p id="patterns-coverage"></p>
+            </details>
+            <details class="cl-notes" id="v2-watch">
+              <summary>Saved V2 performance watch</summary>
+              <div id="mc-watch"></div>
+              <details class="method-disclosure">
+                <summary>Watch thresholds and timing</summary>
+                <div id="mc-watch-notes"></div>
+              </details>
+            </details>
+          </div>
+        </section>
       </section>
       <section id="lab-methodology" role="tabpanel" aria-labelledby="lab-tab-methodology" hidden>
         <h2>How to read the evidence</h2>
-        <p>Average miss is mean absolute error: the typical size of a forecast's error in the displayed unit. A smaller value on a few hours is not proof of lasting skill.</p>
-        <p>Barefoot Forecast is the active adaptive method used on Dashboard and Compare. It chooses NWS, a corrected NWS forecast or persistence using only evidence available before issuance. Persistence keeps the last station reading unchanged.</p>
-        <p>Accuracy compares forecasts on the same eligible target hours. Source, measurement, horizon, sensor timestamps, saved time and data quality determine eligibility. Gaps stay missing. Recovered observations may verify past forecasts but cannot become past forecast inputs.</p>
-        <p>The saved adaptive scorecard, strict verification and historical replay have different eligibility rules. Keep their sample counts and results separate. Neighboring hours share weather. Advanced statistics use three-day blocks and still do not establish independent storm counts.</p>
-        <p>Installation height, shelter and calibration affect comparisons. Pressure calibration remains unverified. NWS supplies official warnings; experimental forecasts are not warning products.</p>
+        <p class="guide">Check which hours were compared and how much evidence supports each score.</p>
+        <details class="method-disclosure" id="evidence-method">
+          <summary>Data &amp; methods</summary>
+          <p>Average miss is mean absolute error: the typical size of a forecast's error in the displayed unit. A smaller value on a few hours is not proof of lasting skill.</p>
+          <p>Barefoot Forecast is the active adaptive method used on Dashboard and Live &amp; Regional. It chooses NWS, a corrected NWS forecast or persistence using only evidence available before issuance. Persistence keeps the last station reading unchanged.</p>
+          <p>Accuracy compares forecasts on the same eligible target hours. Source, measurement, horizon, sensor timestamps, saved time and data quality determine eligibility. Gaps stay missing. Recovered observations may verify past forecasts but cannot become past forecast inputs.</p>
+          <p>The saved adaptive scorecard, strict verification and historical replay have different eligibility rules. Keep their sample counts and results separate. Neighboring hours share weather. Advanced statistics use three-day blocks and still do not establish independent storm counts.</p>
+          <p>Installation height, shelter and calibration affect comparisons. Pressure calibration remains unverified. NWS supplies official warnings; experimental forecasts are not warning products.</p>
+        </details>
         <p class="guide">Evidence views: <a href="#experiment">Saved active forecasts</a> · <a href="#overlay">Forecast archive</a> · <a href="#rankings">Historical comparisons</a> · <a href="#model-readiness">Model readiness</a>.</p>
       </section>
       <section id="verification" class="explorer" aria-label="Strict forecast verification">
@@ -575,7 +612,7 @@
           <p id="vf-change" class="guide" role="status"></p>
           <div id="vf-results"></div>
         </div>
-        <details class="cl-notes">
+        <details class="method-disclosure" id="vf-method">
           <summary>Which hours count and how to read the scores</summary>
           <p>Only verified Firestone town forecasts and saved local predictions enter this analysis. We take the last valid capture per source within each lead range, excluding the lower bound and including the upper. A forecast saved two hours ahead counts in 1–3 h. Lead runs to the target hour, or to the start of a precipitation period. Availability uses receipt or a later provider timestamp. Historical model runs are excluded.</p>
           <p>For point readings we close the window 12 minutes and one second before the hour and look for the nearest measurement within ±12 minutes. Paired sensors must both qualify. Persistence reconstructs the last live reading received by the same cutoff for each range, up to 20 minutes old. Denver airport’s <a href="https://www.ncei.noaa.gov/data/normals-hourly/1991-2020/access/USW00003017.csv">1991–2020 NOAA hourly normals</a> use fixed Mountain standard time, including in summer. They provide a regional reference for temperature and dew point. Neither benchmark is a saved forecast.</p>
@@ -615,10 +652,7 @@
             <div>
               <p class="eyebrow">ARCHIVE SUMMARY</p>
               <h2>How the forecasts compare</h2>
-              <p class="guide">Legacy summaries can include earlier forecast locations. Leads use time to the valid hour, including the lower boundary. Use the town comparison above for strict analysis.</p>
-              <p class="subtle" id="rank-description">
-                We check forecasts against the same station hours.
-              </p>
+              <p class="guide" id="rank-intro">Compare forecasts using the same station hours.</p>
             </div>
             <form class="filters" id="filters">
               <label
@@ -658,18 +692,6 @@
             </div>
             <span class="method-pill">SAME HOURS</span>
           </div>
-          <details class="more-detail">
-            <summary>How we score rain</summary>
-            <p class="note">At least 0.01 in counts as rain. The Critical Success Index (CSI) divides hits by the total of hits,
-              misses and false alarms. When both the station and a forecast stay dry, CSI is undefined.
-              False alarms alone score zero. We break ties using the average absolute error on observed wet hours.</p>
-            <p class="note">Times mark the end of each hour. We use forecasts saved before the hour starts.
-              We estimate totals from archived counters without interpolation. When counters change across
-              an hour boundary, we omit the hour, so some rainy periods won’t appear.</p>
-            <p class="note">We require a temperature reading in each half hour and
-              exclude the hour if any reading is 34°F or colder. Delayed snowmelt can still affect the gauge.</p>
-          </details>
-          <p id="measurement-note" class="note" hidden></p>
           <div class="table-scroll">
             <table aria-label="How the forecasts compare">
               <thead>
@@ -689,7 +711,24 @@
               </tbody>
             </table>
           </div>
-          <details class="more-detail">
+          <details class="method-disclosure" id="rain-method">
+            <summary>Scoring and rainfall definitions</summary>
+            <p class="guide">Legacy summaries can include earlier forecast locations. Leads use time to the valid hour, including the lower boundary. Use the town comparison above for strict analysis.</p>
+            <p class="subtle" id="rank-description">
+              We check forecasts against the same station hours.
+            </p>
+            <p id="measurement-note" class="note" hidden></p>
+            <h3>How we score rain</h3>
+            <p class="note">At least 0.01 in counts as rain. The Critical Success Index (CSI) divides hits by the total of hits,
+              misses and false alarms. When both the station and a forecast stay dry, CSI is undefined.
+              False alarms alone score zero. We break ties using the average absolute error on observed wet hours.</p>
+            <p class="note">Times mark the end of each hour. We use forecasts saved before the hour starts.
+              We estimate totals from archived counters without interpolation. When counters change across
+              an hour boundary, we omit the hour, so some rainy periods won’t appear.</p>
+            <p class="note">We require a temperature reading in each half hour and
+              exclude the hour if any reading is 34°F or colder. Delayed snowmelt can still affect the gauge.</p>
+          </details>
+          <details class="method-disclosure">
             <summary>More detail</summary>
             <p class="note" id="detail-description">
               High / low shows whether forecasts tended to be high or low. RMSE gives more weight to larger
@@ -715,7 +754,7 @@
             <div>
               <p class="eyebrow">STATION EXPERIMENT · V2</p>
               <h2 id="v2-heading">Barefoot V2 · background candidate</h2>
-              <p class="subtle">Not used on Dashboard or Compare. An NWS fallback is still this candidate's issued result. Follow NWS for warnings.</p>
+              <p class="subtle">Not used on Dashboard or Live &amp; Regional. An NWS fallback is still this candidate's issued result. Follow NWS for warnings.</p>
             </div>
             <label class="source-picker">MEASUREMENT<select id="v2-field">
               <option value="temperature_f">Temperature</option>
@@ -736,7 +775,7 @@
           </div>
           <p id="v2-sample" class="note" role="status"></p>
           <div id="v2-scores"></div>
-          <details class="more-detail">
+          <details class="method-disclosure">
             <summary>When do we use a local correction?</summary>
             <p class="note">Once an hour we save up to six target hours. Errors use the nearest Ecowitt measurement within 12 minutes. Each method is compared with NWS and the last live station reading on the same hours. Coverage varies across rows. Best Match can share models with HRRR and is excluded from ensemble weights.</p>
             <p class="note">Each measurement and lead needs at least 168 paired hours across 12 three-day blocks in the past 60 days. An adjustment must reduce average misses by more than 5%, clear a minimum error difference and pass a paired block check against persistence, NWS and well-covered models. Otherwise we use NWS when available. Dew point and humidity are reconciled with temperature.</p>
@@ -773,7 +812,7 @@
             <h3>How is the trial doing?</h3>
             <div id="ready-test"></div>
           </div>
-          <details class="more-detail">
+          <details class="method-disclosure">
             <summary>How the experiment works</summary>
             <p class="note">The last 90 completed Mountain days include gaps. Each counted day needs readings in at least 80% of its quarter hours. Seasonal counts use the same rule over 365 completed days. A recovered reading can verify a forecast but cannot become a past input.</p>
             <p class="note">We pair each target hour once per lead with a saved V2 forecast, NWS, the latest live reading and a subsequent observation. The screen checks the least sampled six-hour part of the local day and wind at issue time. Three-day blocks begin at fixed UTC boundaries. One weather system can span blocks, so the number of independent events is unknown.</p>
@@ -788,7 +827,6 @@
               <h2 id="local-title">Barefoot Forecast · active method</h2>
               <p class="subtle">
                 We choose between NWS, bias-corrected NWS and the latest station reading for each measurement and forecast range.
-                We use <strong>14 days</strong> to choose a method and <strong>30 days</strong> to report accuracy.
               </p>
             </div>
             <label class="source-picker"
@@ -839,8 +877,7 @@
               >
             </div>
           </div>
-          <p id="local-selection-note" class="note local-choice-note" aria-live="polite"></p>
-          <p id="local-evaluation-note" class="note local-context" aria-live="polite"></p>
+          <p id="local-score-basis" class="note local-context" aria-live="polite"></p>
           <div class="table-scroll">
             <table aria-label="Local predictions compared with NWS and the latest station reading">
               <thead>
@@ -854,8 +891,11 @@
             </table>
           </div>
           <p id="local-score-note" class="note"></p>
-          <details class="more-detail" id="local-method">
+          <details class="method-disclosure" id="local-method">
             <summary>How local predictions work</summary>
+            <p>We use <strong>14 days</strong> to choose a method and <strong>30 days</strong> to report accuracy.</p>
+            <p id="local-evaluation-note" class="note"></p>
+            <p id="local-selection-note" class="note local-choice-note"></p>
             <p id="local-learning-note" class="note"></p>
             <p class="note">
               We estimate NWS conditions at the station reading time from two hourly forecasts.

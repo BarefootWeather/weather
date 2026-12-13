@@ -141,11 +141,12 @@ const microView = (() => {
   const span=(a,b)=>dayKey(a)===dayKey(b)?dayKey(a):dayKey(a)+' – '+dayKey(b);
   let db,loaded,loading,events=[],chartWidth;
 
-  function profile() {
-    const host=el('findings'), key=el('peer').value;
-    const {stats,dayRates,nightRates,subset}=Micro.profile(db,key,el('season').value,el('filter').value,dayKey);
+  const patterns=id=>byId('patterns-'+id);
+  function profile(control) {
+    const host=control('findings'), key=control('peer').value;
+    const {stats,dayRates,nightRates,subset}=Micro.profile(db,key,control('season').value,control('filter').value,dayKey);
     host.replaceChildren(elt('h2','How does the station differ?'));
-    const field=el('insight').value, s=stats[field];
+    const field=control('insight').value, s=stats[field];
     if (s.days>=5 && s.n>=24) {
       host.append(elt('p',`The median Ecowitt ${fields[field][0].toLowerCase()} difference from ${airport(key)?key:name(key)} was ${diff(s.delta,field)} ${unit(field)} across ${s.n} paired hours on ${s.days} days (${span(s.first,s.last)}). The middle half ranged from ${diff(s.lo,field)} to ${diff(s.hi,field)} ${unit(field)}. ${airport(key)?'Site exposure and sensor height may differ.':'This includes forecast error.'}`,'mc-insight'));
     } else host.append(note(subset.length?fields[field][0]+' · '+s.n+' paired hours on '+s.days+' dates. A pattern summary needs 24 pairs across at least five dates.':'No station hours match these filters.'));
@@ -176,14 +177,15 @@ const microView = (() => {
 
   function watch() {
     const host=el('watch');
-    host.replaceChildren(note(db.model+' · '+db.issues+' eligible saved batches in the scoring archive. Each comparison uses the same hours for V2, NWS and persistence. Windows cover the past 7 days and the preceding 21 days.'));
+    host.replaceChildren(note('Compare recent V2 errors with the previous period on matching hours.'));
+    el('watch-notes').replaceChildren(note(db.model+' · '+db.issues+' eligible saved batches in the scoring archive. Each comparison uses the same hours for V2, NWS and persistence. Windows cover the past 7 days and the preceding 21 days.'));
     const states={sparse:'Insufficient coverage',absolute:'Review rising error',relative:'Review loss vs baseline',quiet:'No threshold crossed'};
     const cell=r=>r[0]?r.slice(2).map(v=>value(v,2)).join(' / ')+' · '+r[0]+' h, '+r[1]+' d':'—';
     if (db.monitor.length) reportTable(host,'Paired mean absolute errors',
       ['Measurement · lead','Prior MAE · V2 / NWS / last','Recent MAE · V2 / NWS / last','Watch'],
       db.monitor.map(([k,h,a,b,status])=>[fields[k][0]+' · '+unit(k)+' · '+h+' h',cell(a),cell(b),states[status]]));
     else host.append(note('No completed V2 matches yet.'));
-    host.append(note('Watch requires 48 paired hours on five dates and 144 on 14 earlier dates. A rise of 0.5°F, 0.5 mph or 2 percentage points in MAE or in excess error versus the lower baseline triggers review. Weather mix can shift these numbers. This check monitors the background V2 candidate. Barefoot Forecast remains the active method.'));
+    el('watch-notes').append(note('Watch requires 48 paired hours on five dates and 144 on 14 earlier dates. A rise of 0.5°F, 0.5 mph or 2 percentage points in MAE or in excess error versus the lower baseline triggers review. Weather mix can shift these numbers. This check monitors the background V2 candidate. Barefoot Forecast remains the active method.'));
   }
   const colors=['#164d46','#ac4b1c','#4566aa','#77456e','#67611e','#a12842','#066487','#5e6745','#8f4c26','#5368a2','#843a9c','#097370'];
   let eventTime,eventKey,redraw,pending;
@@ -351,18 +353,24 @@ const microView = (() => {
     if (db) detect();
   }
   function setup() {
+    const controls=el('profile').querySelector('.tools').cloneNode(true);
+    for (const select of controls.querySelectorAll('select')) select.id=select.id.replace('mc-','patterns-');
+    patterns('profile').prepend(controls);
+    for (const p of el('method').querySelectorAll('p:not([id])')) patterns('method').append(p.cloneNode(true));
     for (const k of Object.keys(sources))
-      el('peer').add(new Option(airport(k)?k+' · observed':k==='local'?name(k)+' · experimental':name(k),k));
+      (airport(k)?el:patterns)('peer').add(new Option(airport(k)?k+' · observed':k==='local'?name(k)+' · experimental':name(k),k));
     for (const [k,row] of Object.entries(rules)) el('kind').add(new Option(row[0],k));
     for (const [k,row] of Object.entries(fields)) {
       el('field').add(new Option(row.join(' · '),k));
-      el('insight').add(new Option(row[0],k));
+      for (const control of [el,patterns]) control('insight').add(new Option(row[0],k));
     }
-    for (const id of ['peer','filter','season','insight']) el(id).onchange=profile;
+    for (const control of [el,patterns]) {
+      for (const id of ['peer','filter','season','insight']) control(id).onchange=()=>profile(control);
+    }
     el('kind').onchange=rule;
     el('limit').oninput=detect;
     for (const id of ['cut','episode','field','lines']) el(id).onchange=replay;
-    el('retry').onclick=()=>{loaded=Symbol();load(currentStatus?.published_at);};
+    patterns('retry').onclick=el('retry').onclick=()=>{loaded=Symbol();load(currentStatus?.published_at);};
     rule();
   }
   let requestedEvent;
@@ -372,7 +380,7 @@ const microView = (() => {
     requestedEvent=null;
     const match=Micro.episodes(db.signals,key,rules[key][3]).findIndex(e=>e.first<=at && e.end>=at);
     if (match<0) {
-      announceChange('That event is outside the available replay. Its summary remains in Insights.');
+      announceChange('That event is outside the available replay. Its summary remains in the Weather journal.');
       return;
     }
     el('episode').value='';
@@ -391,7 +399,8 @@ const microView = (() => {
     pending=published;
     const msg=el('message');
     if (!db) msg.textContent='Loading station history…';
-    el('retry').hidden=true;
+    patterns('message').textContent=msg.textContent;
+    patterns('retry').hidden=el('retry').hidden=true;
     try {
       const raw=await json('./data/microclimate.json');
       if (raw.version!=='micro-1.0' || !raw.asOf || raw.asOf>nowSeconds()+300 || !Array.isArray(raw.hours))
@@ -400,23 +409,31 @@ const microView = (() => {
       if (!q || !Array.isArray(raw.monitor) || !Object.values(rules).every(rule=>Array.isArray(raw.signals?.[rule[1]])))
         throw Error('Incomplete archive');
       if (!db) {
-        const first=Object.keys(sources).find(k=>raw.hours.some(h=>Micro.pick(h[2].temperature_f,k)));
-        if (first) el('peer').value=first;
+        for (const control of [el,patterns]) {
+          const first=[...control('peer').options].find(option=>raw.hours.some(h=>Micro.pick(h[2].temperature_f,option.value)));
+          if (first) control('peer').value=first.value;
+        }
       }
       keepView(()=>{
         db=raw;
-        el('profile').hidden=el('events').hidden=false;
-        profile();
+        patterns('profile').hidden=el('profile').hidden=el('events').hidden=false;
+        profile(el);
+        profile(patterns);
         watch();
         detect();
-        msg.textContent=(nowSeconds()-db.asOf>3600?'Stale archive · ':'')+(q.first?
+        const stale=nowSeconds()-db.asOf>3600?'Stale archive · ':'';
+        msg.textContent=stale+(q.first?span(q.first,db.asOf):'No observations in the past 90 days.');
+        const coverage=q.first?
           `${span(q.first,db.asOf)} · ${q.complete} of ${q.days} sampled dates at least 80% complete · ${q.occupied} / ${q.expected} quarter hours · ${q.recovered} recovered readings · ${q.stuck} repeat flags · ${db.version}`:
-          'No observations in the past 90 days.');
+          'No observations in the past 90 days.';
+        for (const id of ['mc-coverage','patterns-coverage','event-coverage']) byId(id).textContent=coverage;
+        patterns('message').textContent=msg.textContent;
         loaded=published;
       });
     } catch {
-      msg.textContent=db?'Update failed. Showing history from '+when(db.asOf)+' MT.':'History unavailable. The station journal is separate.';
-      el('retry').hidden=false;
+      msg.textContent=db?'Update failed. Showing history from '+when(db.asOf)+' MT.':'History unavailable. The weather journal is separate.';
+      patterns('message').textContent=msg.textContent;
+      patterns('retry').hidden=el('retry').hidden=false;
     } finally {
       loading=false;
       if (pending!==published) load(pending);

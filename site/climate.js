@@ -508,7 +508,15 @@ const climateView = (() => {
       else if (requestedDay && loadedAt===published) inspect(requestedDay.date,requestedDay.field);
     }
   }
-  function switchView(climate) {
+  function refreshView() {
+    if (!currentStatus && !statusError) return;
+    const stamp=currentStatus?.published_at;
+    if (!byId('insights').hidden) insightView.load(stamp);
+    else if (!byId('mc-status').hidden) microView.load(stamp);
+    else if (!byId('climate').hidden) load(stamp);
+    else if (currentStatus) renderExplorer('history');
+  }
+  function switchView(climate,refresh=true) {
     const selected = climate===true ? 'climate' : climate===false ? 'journal' : climate;
     for (const [key, id] of Object.entries({climate:'climate',insights:'insights',journal:'station-log',profile:'microclimate',events:'events'})) {
       byId(id).hidden=key!==selected;
@@ -516,15 +524,7 @@ const climateView = (() => {
     }
     const micro = selected==='profile' || selected==='events';
     byId('mc-status').hidden=!micro;
-    if (selected==='insights') {
-      if (currentStatus || statusError) insightView.load(currentStatus?.published_at);
-      return;
-    }
-    if (micro && (currentStatus || statusError)) microView.load(currentStatus?.published_at);
-    else if (currentStatus) {
-      if (climate) load(currentStatus.published_at);
-      else renderExplorer('history');
-    }
+    if (refresh) refreshView();
   }
   function setup() {
     choices(el('grain'),Object.entries(grainNames));
@@ -544,5 +544,5 @@ const climateView = (() => {
         render();
       };
   }
-  return {setup,switchView,load,inspect,resize:()=>redraw?.()};
+  return {setup,switchView,refreshView,load,inspect,resize:()=>redraw?.()};
 })();

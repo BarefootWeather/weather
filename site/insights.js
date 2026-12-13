@@ -89,12 +89,33 @@ const Journal = (() => {
       delta:deltas.length?sum(deltas,d=>d.delta)/deltas.length:null,normalDays:deltas.length,
       nw:sum(days,d=>d.nw),wind:sum(days,d=>(d.wind || 0)*d.nw),ng:sum(days,d=>d.ng)};
   }
-  return {category,field,describe,lead,range,scores,aggregate};
+  const forecastId=id=>kinds[id.split('-')[0]]?.[1]==='forecast';
+  const href=e=>(category(e)==='forecast'?'#forecast-performance/':'#insights/')+e.id;
+  return {category,field,describe,lead,range,scores,aggregate,forecastId,href};
 })();
 
-const insightView = (() => {
-  const el=id=>byId('in-'+id);
-  const get=id=>el(id).value;
+// One published archive, with independent filters and selected periods for the two views.
+let journalRequest;
+function journalData(timestamp,force) {
+  if (force || !journalRequest || journalRequest.timestamp!==timestamp) {
+    const promise=json('./data/insights.json').then(data=>{
+      if (!Array.isArray(data.days) || !Array.isArray(data.events) || !Number.isFinite(data.asOf)) throw Error();
+      return data;
+    }).catch(error=>{
+      if (journalRequest?.promise===promise) journalRequest=null;
+      throw error;
+    });
+    journalRequest={timestamp,promise};
+  }
+  return journalRequest.promise;
+}
+function journalPanel(performance) {
+  const prefix=performance?'perf-':'in-';
+  const el=id=>byId(prefix+id);
+  const get=id=>el(id)?.value || '';
+  const filters=performance?['grain','from','to']:['grain','from','to','field','category'];
+  const visible=()=>performance ? !byId('lab').hidden && !byId('lab-experiments').hidden :
+    !byId('history').hidden && !byId('insights').hidden;
   const {category,field,describe,lead,range,scores,aggregate}=Journal;
   let db, loaded, loading, wanted, chosen='', pending='', request=0, follow=true;
   const paragraph=text=>elt('p',text);
@@ -148,6 +169,11 @@ const insightView = (() => {
       grid.append(nearby);
     }
     host.append(grid);
+  }
+  function scoresForPeriod(days,from,to) {
+    const host=el('summary'), s=aggregate(days);
+    host.append(elt('h3',range(dayLabel(from),dayLabel(to))));
+    if (!s.forecasts.length) host.append(paragraph('No strict temperature matches for this period.'));
     if (s.forecasts.length) {
       const group=elt('details',null,'cl-notes');
       group.id='in-forecast';
@@ -179,20 +205,20 @@ const insightView = (() => {
     if (e.kind==='departure' || e.kind==='gauge') {
       link(host,'See the daily record →','#climate',()=>climateView.inspect(from,e.kind==='gauge'?'rain':'mean'),'cl-'+e.id);
     } else if (category(e)==='regional' && e.start>=db.asOf-29*86400) {
-      link(host,'Compare station traces →','#comparison',()=>{
-        enabled.clear();
-        enabled.add('Ecowitt');
-        enabled.add(e.source);
-        for (const [key,v] of Object.entries({period:'history','reading-mode':'matched',field:field(e),range:'custom',from,to}))
-          byId('comparison-'+key).value=v;
-        inspected['comparison-history']=e.at ?? e.end;
+      link(host,'Compare station traces →','#station-log',()=>{
+        archiveSources.clear();
+        archiveSources.add('Ecowitt');
+        archiveSources.add(e.source);
+        for (const [key,v] of Object.entries({mode:'comparison',field:field(e),range:'custom',from,to}))
+          byId('history-'+key).value=v;
+        inspected['history-comparison']=e.at ?? e.end;
       },'pair-'+e.id);
     } else if (e.start>=db.asOf-89*86400 && e.at && category(e)==='weather' && !(e.kind==='chill' && e.value>32)) {
       const key=({warming:'change',cooling:'change',chill:'freeze'})[e.kind] || e.kind;
       link(host,'Replay this event →','#events',()=>microView.inspect(key,e.at),'episode-'+e.id);
     } else if (e.start>=db.asOf-29*86400 && category(e)!=='regional') {
       link(host,'Review station readings →','#station-log',()=>{
-        for (const [key,v] of Object.entries({field:field(e),range:'custom',from,to})) byId('history-'+key).value=v;
+        for (const [key,v] of Object.entries({mode:'station',field:field(e),range:'custom',from,to})) byId('history-'+key).value=v;
         inspected.history=Math.floor((e.at ?? e.end)/900)*900;
       },'raw-'+e.id);
     }
@@ -222,7 +248,7 @@ const insightView = (() => {
       d.append(elt('h5','Recorded updates'),steps);
     }
     d.append(elt('p','Journal v'+e.method+' · first recorded '+when(e.generated)+' · last revised '+when(e.changed)+' MT.','guide'));
-    link(d,'Link to evidence','#insights/'+e.id,null,'perma-'+e.id);
+    link(d,'Link to evidence',Journal.href(e),null,'perma-'+e.id);
     related(d,e);
     card.append(d);
     return card;
@@ -241,7 +267,7 @@ const insightView = (() => {
       msg.textContent='Choose a start date on or before the end date.';
       return;
     }
-    const matches=db.events.filter(e=>(!cat || category(e)===cat) && (!metric || field(e)===metric)
+    const matches=db.events.filter(e=>(category(e)==='forecast')===performance && (!cat || category(e)===cat) && (!metric || field(e)===metric)
       && (!from || dayKey(e.end)>=from) && (!to || dayKey(e.start)<=to));
     const periods=new Map();
     for (const d of db.days) {
@@ -274,13 +300,14 @@ const insightView = (() => {
     select.value=p.start;
     el('prev').disabled=select.selectedIndex===0;
     el('next').disabled=select.selectedIndex===options.length-1;
-    msg.textContent=stale+fallback+matches.length+' findings in range · '+p.events.length+' in this period. Filters narrow findings. Summaries cover all measurements.';
-    summary(p.days,a,b,p.start===a && p.end===b);
+    msg.textContent=stale+fallback+matches.length+(matches.length===1?' finding':' findings')+' in range · '+p.events.length+' in this period.'+(performance?'':' Filters narrow findings. Summaries cover all measurements.');
+    if (performance) scoresForPeriod(p.days,a,b);
+    else summary(p.days,a,b,p.start===a && p.end===b);
     const host=el('results');
     host.append(elt('h3','Findings'));
     if (!p.events.length) host.append(paragraph('No events met the evidence thresholds for this period.'));
     const older=elt('details',null,'cl-notes');
-    older.id='in-older-'+p.start;
+    older.id=prefix+'older-'+p.start;
     older.append(elt('summary','Earlier findings ('+(p.events.length-5)+')'));
     p.events.forEach((e,i)=>(i<5?host:older).append(evidence(e)));
     if (p.events.length>5) host.append(older);
@@ -289,14 +316,14 @@ const insightView = (() => {
   }
 
   function clear() {
-    for (const id of ['from','to','field','category']) el(id).value='';
+    for (const id of filters) el(id).value='';
     el('grain').value='day';
     chosen='';
     follow=true;
     pending='';
   }
   function show() {
-    if (!pending || !db || byId('insights').hidden) return;
+    if (!pending || !db || !visible()) return;
     const target=db.events.find(e=>e.id===pending);
     if (!target) {
       el('message').textContent='That finding is unavailable in this snapshot. Try refreshing the journal.';
@@ -312,7 +339,7 @@ const insightView = (() => {
       if (details.parentElement.closest('details')) details.parentElement.closest('details').open=true;
       details.open=true;
       requestAnimationFrame(()=>{
-        if (!details.isConnected || byId('insights').hidden) return;
+        if (!details.isConnected || !visible()) return;
         details.querySelector('summary').focus({preventScroll:true});
         details.parentElement.scrollIntoView({block:'center'});
       });
@@ -331,11 +358,10 @@ const insightView = (() => {
     wanted=timestamp;
     loading=true;
     el('retry').hidden=true;
-    if (!db) el('message').textContent='Loading the journal…';
+    if (!db) el('message').textContent=performance?'Loading forecast performance…':'Loading the journal…';
     try {
-      const data=await json('./data/insights.json');
+      const data=await journalData(timestamp,force);
       if (seq!==request) return;
-      if (!Array.isArray(data.days) || !Array.isArray(data.events) || !Number.isFinite(data.asOf)) throw Error();
       db=data;
       loaded=timestamp;
       if (follow) chosen='';
@@ -343,7 +369,8 @@ const insightView = (() => {
       show();
     } catch {
       if (seq!==request) return;
-      el('message').textContent=db?'Could not refresh. Showing the journal analyzed '+when(db.analyzed)+' MT.':'Journal unavailable. Please try again.';
+      el('message').textContent=db?'Could not refresh. Showing the journal analyzed '+when(db.analyzed)+' MT.':
+        performance?'Forecast performance unavailable. Please try again.':'Journal unavailable. Please try again.';
       el('retry').hidden=false;
     } finally {
       if (seq===request) loading=false;
@@ -352,7 +379,7 @@ const insightView = (() => {
   function setup() {
     el('retry').onclick=()=>load(currentStatus?.published_at,true);
     el('reset').onclick=()=>{clear();render();};
-    for (const id of ['grain','from','to','field','category']) el(id).onchange=()=>{
+    for (const id of filters) el(id).onchange=()=>{
       pending='';
       follow=false;
       render();
@@ -368,4 +395,6 @@ const insightView = (() => {
     };
   }
   return {setup,load,open};
-})();
+}
+const insightView=journalPanel(false);
+const performanceView=journalPanel(true);

@@ -30,7 +30,7 @@ function keepView(update) {
   const selector=active?.id?'#'+CSS.escape(active.id):
     active?.matches('summary') && active.parentElement.id?'#'+CSS.escape(active.parentElement.id)+' > summary':
     active?.dataset.focus?'[data-focus="'+CSS.escape(active.dataset.focus)+'"]':null;
-  const scrollers=()=>[...document.querySelectorAll('.table-scroll,#event-timeline,.journal-hours')];
+  const scrollers=()=>[...document.querySelectorAll('.table-scroll,#event-timeline')];
   const key=el=>el.id || el.parentElement.closest('[id]')?.id+'|'+el.querySelector('table')?.getAttribute('aria-label');
   const scrolls=new Map(scrollers().filter(el=>el.scrollTop || el.scrollLeft || active===el)
     .map(el=>[key(el),[el.scrollLeft,el.scrollTop,active===el]]));
@@ -185,6 +185,26 @@ function applyStatus(s) {
   if (currentData) renderLeaderboard();
   drawChart();
 }
+// Station telemetry is served as a classic script, including on area-only pages.
+const HPA_PER_INHG = 33.8638866667;
+
+/**
+ * Reduce absolute station pressure to estimated sea-level pressure in inHg.
+ * @param {number|null|undefined} absPressureInHg
+ * @param {number|null|undefined} outdoorTempF
+ * @param {number} [elevationMeters=1515] Approximate Firestone elevation.
+ * @returns {number|null}
+ */
+function estimateSeaLevelPressureInHg(absPressureInHg, outdoorTempF, elevationMeters = 1515) {
+  if (!Number.isFinite(absPressureInHg) || absPressureInHg <= 0 || !Number.isFinite(elevationMeters)) return null;
+  const tempKelvin = Number.isFinite(outdoorTempF) ? (outdoorTempF - 32) * 5 / 9 + 273.15 : 288.15;
+  // Hypsometric reduction with the mean temperature of the air column.
+  const meanKelvin = tempKelvin + 0.00325 * elevationMeters;
+  if (tempKelvin <= 0 || meanKelvin <= 0) return null;
+  const estimate = absPressureInHg * Math.exp(0.034163 * elevationMeters / meanKelvin);
+  return Number.isFinite(estimate) && estimate > 0 ? estimate : null;
+}
+
 function renderConditions(data) {
   const show = (id, reading, format) => {
     byId(id).textContent = Number.isFinite(reading) ? format(reading) : '—';
@@ -194,9 +214,16 @@ function renderConditions(data) {
   show('wind-from', data.wind_direction_deg, n => compassPoint(n) + ' · ' + Math.round(n) + '°');
   byId('wind-direction-arrow').hidden=!Number.isFinite(data.wind_direction_deg);
   byId('wind-direction-arrow').style.transform='rotate('+(data.wind_direction_deg || 0)+'deg)';
-  show('pressure', data.barometer_hpa, n => rounded(n) + ' hPa');
+  const absolute = Number.isFinite(data.barometer_hpa) && data.barometer_hpa > 0 ? data.barometer_hpa / HPA_PER_INHG : null;
+  const temperature = currentStatus?.latest?.temperature_f;
+  const estimate = estimateSeaLevelPressureInHg(absolute, temperature);
+  for (const [id, reading] of [['pressure', absolute], ['sea-level-pressure', estimate]]) {
+    show(id, reading, n => value(n, 2) + ' inHg');
+    if (reading != null) byId(id).append(elt('small', rounded(reading * HPA_PER_INHG) + ' hPa'));
+  }
+  byId('slp-temperature').textContent = Number.isFinite(temperature) ? 'outdoor temperature' :
+    'a standard 59°F (15°C) when outdoor temperature is unavailable';
   show('reported-pressure', data.pressure_hpa, n => rounded(n) + ' hPa · unverified reference');
-  byId('sea-level-pressure').textContent = 'Pending verification';
   show('pressure-change', data.change_3h_hpa, n => (n > 0 ? '+' : '') + value(n) + ' hPa');
   show('uv', data.uv_index, n => String(rounded(n)));
   show('solar', data.solar_wm2, n => rounded(n) + ' W/m²');
@@ -396,6 +423,9 @@ function renderLocalPredictions() {
     const row = elt('tr'), cell = elt('td', 'No current experimental predictions.');
     cell.setAttribute('colspan', '4'); row.append(cell); outlook.append(row);
   }
+  byId('local-score-basis').textContent = mode === 'legacy' ? 'These scores use the original saved forecasts.' :
+    mode === 'replay' ? 'Historical replay uses reconstructed forecasts, separate from results saved in advance.' :
+    'These scores use adaptive forecasts saved in advance.';
   byId('local-evaluation-note').textContent = mode === 'legacy'
     ? 'ORIGINAL SAVED FORECASTS · The first version blended the raw station reading with future NWS values. These scores are kept separate.'
     : mode === 'replay'
@@ -579,6 +609,9 @@ function showComparison(data) {
 }
 function comparisonHeadings(rain) {
   byId('score-name').textContent = rain ? 'RAIN CSI' : 'AVG. MISS';
+  byId('rank-intro').textContent = rain ?
+    'Higher rain scores mean better agreement with the gauge on shared hours.' :
+    'A smaller average miss means a closer match on shared station hours.';
   byId('rank-description').textContent = rain
     ? 'We count 0.01 in or more as rain. Higher CSI is better. A perfect score is 1.'
     : 'We check each forecast against the same station hours. A smaller average miss is better.';
@@ -996,9 +1029,6 @@ let upcoming = [],
   points = [],
   position = 0,
   lookingBack = false;
-let days = new Map(),
-  selectedDay = null,
-  chosenSample = null;
 function forecastNote(p) {
   const temp = Number.isFinite(p.nt) ? 'NWS expects ' + rounded(p.nt) + '°F' : '';
   const wind = Number.isFinite(p.nw) ? (temp ? '' : 'NWS expects ') + rounded(p.nw) + ' mph wind' : '';
@@ -1314,85 +1344,6 @@ function renderPlan() {
   };
 }
 
-function journalDays(history) {
-  const result = new Map();
-  for (const p of history) {
-    const { date, hour } = mountainParts(p.at);
-    if (!result.has(date)) result.set(date, []);
-    result.get(date).push({ ...p, hour: Math.floor(hour) });
-  }
-  return result;
-}
-function showDay() {
-  const dates = [...days.keys()];
-  const day = selectedDay || dates.at(-1);
-  const rows = days.get(day) || [];
-  const index = dates.indexOf(day);
-  byId('older').disabled = index <= 0;
-  byId('newer').disabled = index < 0 || index === dates.length - 1;
-  byId('day').value = day || '';
-  byId('day').disabled = !rows.length;
-  const bars = byId('bars');
-  bars.replaceChildren();
-  const readings = rows.filter((p) => Number.isFinite(p.t));
-  const stamps = new Map(readings.map((p) => [p.hour, p]));
-  const recovered = rows.filter(p => p.recovered).length;
-  const missing = [];
-  for (let i = 1; i < rows.length; i++) {
-    const start = Math.floor(rows[i - 1].at / 900) + 1;
-    const end = Math.floor(rows[i].at / 900);
-    for (let slot = start; slot < end; slot++) missing.push(slot * 900);
-  }
-  const gapNote = missing.length === 1
-    ? 'No reading for the 15 minutes starting at ' + clockText(missing[0]) + '. '
-    : missing.length ? missing.length + ' missing quarter hours between readings. ' : '';
-  byId('coverage').textContent = rows.length
-    ? `${rows.length} ${rows.length === 1 ? 'reading' : 'readings'} · ${stamps.size} ${stamps.size === 1 ? 'hour' : 'hours'} with temperature. ` +
-      (recovered ? `${recovered} recovered from station history. ` : '') + gapNote +
-      'Select a bar for the last reading in that hour. Blank hours have no temperature reading.'
-    : '';
-  byId('sample').textContent = '';
-  if (!readings.length) {
-    byId('entry').textContent = 'No temperature readings available.';
-    return;
-  }
-  const high = readings.reduce((a, b) => (a.t > b.t ? a : b));
-  const low = readings.reduce((a, b) => (a.t < b.t ? a : b));
-  const windy = rows.filter(p => Number.isFinite(p.w)).sort((a,b) => b.w - a.w)[0];
-  const range = low.t === high.t ? `We recorded ${rounded(low.t)}°F.` :
-    `The lowest reading was ${rounded(low.t)}°F at ${clockText(low.at)} and the highest was ${rounded(high.t)}°F at ${clockText(high.at)}.`;
-  const windNote = windy && windy.w > 0 ? ` The strongest wind we measured was ${rounded(windy.w)} mph at ${clockText(windy.at)}.` : '';
-  byId('entry').textContent = range + windNote;
-  function inspect(p) {
-    chosenSample = p.at;
-    Array.from(bars.children).forEach((bar, i) => {
-      if (!bar.disabled) bar.setAttribute('aria-pressed', String(i === p.hour));
-    });
-    byId('sample').textContent =
-      clockText(p.at) +
-      ' · ' +
-      rounded(p.t) +
-      '°F · ' +
-      rounded(p.w) +
-      ' mph wind · ' +
-      value(p.h, 0) +
-      '% humidity' + (p.recovered ? ' · Recovered from station history' : '');
-  }
-  for (let i = 0; i < 24; i++) {
-    const p = stamps.get(i);
-    const bar = elt('button');
-    bar.id='journal-hour-'+i;
-    bar.disabled = !p;
-    if (p) {
-      bar.style.setProperty('--height', 15 + (80 * (p.t - low.t)) / Math.max(1, high.t - low.t) + '%');
-      bar.title = clockText(p.at) + ' · ' + rounded(p.t) + '°F' + (p.recovered ? ' · Recovered' : '');
-      bar.setAttribute('aria-label', bar.title);
-      bar.onclick = () => inspect(p);
-    } else bar.setAttribute('aria-label', 'No temperature reading');
-    bars.append(bar);
-  }
-  inspect([...stamps.values()].find((p) => p.at === chosenSample) || readings.at(-1));
-}
 let checkedHour = null, revealed = false;
 function renderCheck() {
   const metric = byId('check-metric').value || 'temperature_f';
@@ -1490,26 +1441,8 @@ function renderAlmanac() {
   earlier = historyHours(history, latest);
   if (!earlier.some((p) => !p.missing)) lookingBack = false;
   renderOutlook();
-  days = journalDays(history);
-  if (selectedDay && !days.has(selectedDay)) {
-    selectedDay=null;
-    announceChange(days.size?'The selected journal day is outside the archive. Showing the latest day.':'No journal days are available.');
-  }
-  const select = byId('day');
-  select.replaceChildren();
-  for (const [key, rows] of [...days].reverse()) {
-    const option = elt('option', dateText(rows[0].at));
-    option.value = key;
-    select.append(option);
-  }
-  showDay();
   renderCheck();
   updateViews();
-}
-function moveDay(delta) {
-  const keys = [...days.keys()];
-  selectedDay = keys[keys.indexOf(selectedDay || keys.at(-1)) + delta] || null;
-  showDay();
 }
 let frame, solarTimer;
 
@@ -2072,20 +2005,23 @@ function legendItem(s) {
   name.append(mark, s.name);
   return name;
 }
-let sourcesExpanded;
-function sourceControls(lines) {
+const archiveSources = new Set(enabled);
+const archiveFields = {};
+const comparisonFields = new Set(['temperature_f','dew_point_f','humidity_pct','wind_mph','gust_mph']);
+const sourcesExpanded = {};
+function sourceControls(lines,key,selected) {
   const group = elt('details',null,'legends');
-  group.id='comparison-sources';
-  group.open = sourcesExpanded ?? (window.innerWidth > 760);
-  group.append(elt('summary', 'Choose sources · '+lines.filter(s=>enabled.has(s.name)).length+' selected'));
-  group.addEventListener('toggle',()=>{ if (group.isConnected) sourcesExpanded = group.open; });
+  group.id=key+'-sources';
+  group.open = sourcesExpanded[key] ?? (window.innerWidth > 760);
+  group.append(elt('summary', 'Choose sources · '+lines.filter(s=>selected.has(s.name)).length+' selected'));
+  group.addEventListener('toggle',()=>{ if (group.isConnected) sourcesExpanded[key] = group.open; });
   const presets=elt('div',null,'source-presets');
   for (const [label,accept] of [
     ['Nearby stations',s=>!s.forecast],['Official forecasts',s=>['Ecowitt','NWS','NOAA HRRR','NOAA GFS Global'].includes(s.name)],
     ['Global models',s=>['Ecowitt','NOAA GFS Global','ECMWF IFS'].includes(s.name)],
     ['Local forecast',s=>['Ecowitt','Barefoot Forecast','NWS'].includes(s.name)],['All forecasts',s=>s.forecast || s.name==='Ecowitt'],
-  ]) {const button=elt('button',label);button.type='button';button.dataset.focus='preset-'+label;button.onclick=()=>{
-    enabled.clear();lines.filter(accept).forEach(s=>enabled.add(s.name));keepView(()=>renderExplorer('comparison'));
+  ]) {const button=elt('button',label);button.type='button';button.dataset.focus=key+'-preset-'+label;button.onclick=()=>{
+    selected.clear();lines.filter(accept).forEach(s=>selected.add(s.name));keepView(()=>renderExplorer(key));
   };presets.append(button);}
   group.append(presets);
   for (const forecast of [false,true]) {
@@ -2095,11 +2031,11 @@ function sourceControls(lines) {
       const label = elt('label');
       const input = elt('input');
       input.type = 'checkbox';
-      input.dataset.focus='compare-'+s.name;
-      input.checked = enabled.has(s.name);
+      input.dataset.focus=key+'-compare-'+s.name;
+      input.checked = selected.has(s.name);
       input.addEventListener('change', () => {
-        input.checked ? enabled.add(s.name) : enabled.delete(s.name);
-        keepView(()=>renderExplorer('comparison'));
+        input.checked ? selected.add(s.name) : selected.delete(s.name);
+        keepView(()=>renderExplorer(key));
       });
       label.append(input, legendItem(s));
       set.append(label);
@@ -2111,7 +2047,7 @@ function sourceControls(lines) {
 
 function weatherInsights() {
   return (currentStatus?.insights || []).slice(0,3).map(e=>[
-    ...Journal.describe(e), '#insights/'+e.id, e.id
+    ...Journal.describe(e), Journal.href(e), e.id
   ]);
 }
 function displayInsights() {
@@ -2149,27 +2085,32 @@ function currentComparison(lines, metric) {
       [state, s.failed ? 'Update failed' : '', item?.saved ? 'Saved '+when(item.saved) : '',
         item?.recovered ? 'Recovered' : ''].filter(Boolean).join(' · ')];
   });
+  byId('comparison-note').textContent=matched?'Read each row across: the difference is source value minus the matched Ecowitt value shown on that row. Different rows can use different observation times. Forecast freshness uses capture time.':
+    'Each source shows its latest reading or nearest forecast hour. These are not simultaneous, so no difference is calculated.';
+  section.append(elt('p',!data.length ? 'Choose sources to see their readings.' : matched ?
+    'Each difference uses an Ecowitt reading close to the source’s observation or forecast time.' :
+    'These readings come from different times and are shown without differences.','guide'));
   if (!data.length) return;
-  section.append(elt('p',matched?'Read each row across: the difference is source value minus the matched Ecowitt value shown on that row. Different rows can use different observation times. Forecast freshness uses capture time.':
-    'Each source shows its latest reading or nearest forecast hour. These are not simultaneous, so no difference is calculated.','guide'));
   reportTable(section,'Current comparison',['Source','Type','Observed / valid · MT',unit,unit==='%' ? 'Difference · points' : 'Paired difference','Matched Ecowitt value · time','Age / saved'],data);
 }
 
-function selectRange(key) {
-  const comparing = key === 'comparison';
+function selectRange(key, comparing) {
   const from = byId(key+'-from'), to = byId(key+'-to');
   const range = byId(key+'-range').value;
   const hour = Math.floor(currentStatus.published_at / HOUR) * HOUR;
   const step = comparing ? HOUR : 900;
   const bound = Math.floor(currentStatus.published_at / step) * step;
-  const upcoming=comparing && byId('comparison-period').value==='upcoming';
-  const stop = comparing ? upcoming?hour+6*HOUR:hour+HOUR : bound;
+  const upcoming=key==='comparison' && byId('comparison-period').value==='upcoming';
+  const stop = upcoming ? hour+6*HOUR : bound;
   const lower = bound - 30*24*HOUR + step;
-  const upper = comparing ? hour + 8*24*HOUR : bound;
+  let start = stop - Number(range)*24*HOUR + step;
+  if (key==='comparison') {
+    byId('comparison-range').parentElement.hidden=upcoming;
+    return {start:upcoming?hour:start,stop,step};
+  }
+  const upper = bound;
   from.min = to.min = dayKey(lower);
   from.max = to.max = dayKey(upper);
-  let start = stop - Number(range)*24*HOUR + step;
-  if (upcoming) return {start:hour,stop,step};
   if (range !== 'custom') {
     from.value = dayKey(start);
     to.value = dayKey(stop);
@@ -2279,8 +2220,7 @@ function graph(host, label, lines, timestamps, diff, options = {}) {
 }
 
 const inspected = {};
-function interactiveChart(host, lines, timestamps, field, comparing) {
-  const key = comparing ? 'comparison' : 'history';
+function interactiveChart(host, lines, timestamps, field, comparing, key) {
   const [name,unit] = units[field];
   const readout = elt('div',null,'inspection');
   readout.id = key+'-tooltip';
@@ -2292,7 +2232,7 @@ function interactiveChart(host, lines, timestamps, field, comparing) {
   slider.setAttribute('aria-label','Inspect '+name+' at a shared time');
   slider.max = timestamps.length-1;
   slider.id=key+'-inspection';
-  const positionKey=comparing?key+'-'+byId('comparison-period').value:key;
+  const positionKey=inspectionKey(key);
   const other = lines.filter(s=>s.name !== 'Ecowitt');
   const top = graph(host, name+' · '+unit,lines,timestamps,false);
   if (!top) return;
@@ -2313,7 +2253,7 @@ function interactiveChart(host, lines, timestamps, field, comparing) {
       const p = s.values[i];
       const delta = p?.delta != null ? ' (Δ '+signed(p.delta)+')' : '';
       const type = !comparing ? '' : s.name === 'Barefoot Forecast' ? ' prediction' : s.forecast ? ' forecast' : ' obs.';
-      const label = s.name + type + ' ' + (p ? value(p.v)+' '+unit+delta+' · '+clockText(p.at) : '—');
+      const label = s.name + type + ' ' + (p ? value(p.v)+' '+unit+delta+' · '+clockText(p.at)+(p.recovered?' · Recovered from station history':'') : '—');
       const item = elt('span',label);
       item.style.borderColor = s.color;
       if (p?.saved) item.title = 'Forecast saved '+when(p.saved)+' MT';
@@ -2332,6 +2272,19 @@ function interactiveChart(host, lines, timestamps, field, comparing) {
   show(selected >= 0 ? selected : recent >= 0 ? recent : 0);
 }
 
+function stationGaps(rows) {
+  let missing=0, first;
+  for (let i=1; i<rows.length; i++) {
+    const start=Math.floor(rows[i-1].at/900)+1;
+    const end=Math.floor(rows[i].at/900);
+    if (end>start) {
+      first ??= start*900;
+      missing+=end-start;
+    }
+  }
+  return missing===1 ? 'No reading for the 15 minutes starting at '+clockText(first)+'.' :
+    missing ? missing+' missing quarter hours between readings.' : '';
+}
 function dailyHistory(rows) {
   const section = byId('daily-history');
   section.replaceChildren(elt('h2','Daily summaries'));
@@ -2341,39 +2294,61 @@ function dailyHistory(rows) {
     const button = elt('button',dateText(group[0].at));
     button.id='journal-date-'+date;
     button.addEventListener('click',()=>{
-      selectedDay = mountainParts(group[0].at).date;
-      showDay();
-      byId('day').focus();
+      byId('history-range').value='custom';
+      byId('history-from').value=byId('history-to').value=date;
+      delete inspected.history;
+      renderExplorer('history');
+      (byId('history-inspection') || byId('history-range')).focus();
     });
     return [button,value(lo),value(hi),value(wind),String(group.length),String(group.filter(r=>r.recovered).length)];
   });
   if (!data.length) return section.append(elt('p','No station samples for these dates.','guide'));
-  section.append(elt('p','Select a day to open its journal. Extremes use available samples inside your range, including partial days.','guide'));
+  section.append(elt('p','Select a day to inspect its measurements. Extremes use available samples inside your range, including partial days.','guide'));
+  const gaps=data.length===1 && stationGaps(rows);
+  if (gaps) section.append(elt('p',gaps,'guide'));
   reportTable(section,'Daily summaries',['Day','Low °F','High °F','Peak wind mph','Samples','Recovered'],data);
 }
 
+function inspectionKey(key) {
+  return key==='comparison' ? 'comparison-'+byId('comparison-period').value :
+    byId('history-mode').value==='comparison' ? 'history-comparison' : 'history';
+}
 function renderExplorer(key) {
-  const comparing = key === 'comparison';
+  const live = key === 'comparison';
+  const comparing = live || byId('history-mode').value === 'comparison';
+  const selected = live ? enabled : archiveSources;
   const host = byId(key+'-body');
-  const metric = byId(key+'-field').value;
-  const range = selectRange(key);
+  const field = byId(key+'-field');
+  if (!live) {
+    byId('daily-history').hidden=comparing;
+    byId('archive-method').hidden=!comparing;
+    for (const option of field.options) option.disabled=comparing && !comparisonFields.has(option.value);
+    if (comparing && !comparisonFields.has(field.value)) {
+      field.value='temperature_f';
+      announceChange('This measurement is station-only. Comparing temperature instead.');
+    }
+    archiveFields[byId('history-mode').value]=field.value;
+  }
+  const metric = field.value;
+  const range = selectRange(key,comparing);
   const lines = sourceLines(metric);
-  if (comparing && byId('comparison-sources')) sourcesExpanded=byId('comparison-sources').open;
+  const previous=byId(key+'-sources');
+  if (previous) sourcesExpanded[key]=previous.open;
   host.replaceChildren();
   if (comparing) {
-    host.append(sourceControls(lines));
-    currentComparison(lines,metric);
+    host.append(sourceControls(lines,key,selected));
+    if (live) currentComparison(lines,metric);
   } else {
     dailyHistory(!range ? [] : (currentStatus.history || []).filter(r => r.observed_at >= range.start &&
       r.observed_at < range.stop+range.step).map(r=>({...r,at:r.observed_at})));
   }
   if (!range) return host.append(elt('p','Choose a valid start and end within the available dates.','empty-data'));
-  const active = comparing ? lines.filter(s=>enabled.has(s.name)) : [lines[0]];
-  if (comparing && byId('comparison-period').value!=='upcoming')
+  const active = comparing ? lines.filter(s=>selected.has(s.name)) : [lines[0]];
+  if (comparing && (!live || byId('comparison-period').value!=='upcoming'))
     active.forEach(s=>{s.points=s.points.filter(p=>p.at<=nowSeconds());});
   if (comparing && nowSeconds()-currentStatus.published_at > outlookLifetime) {
     const warning=elt('p','Stale snapshot · Saved '+when(currentStatus.published_at)+'. Forecast lines reflect the archive at that time.', 'empty-data');
-    warning.id='comparison-stale';
+    warning.id=key+'-stale';
     host.append(warning);
   }
   if (!active.length) return host.append(elt('p','Select a station or forecast to compare.','empty-data'));
@@ -2390,8 +2365,9 @@ function renderExplorer(key) {
   }
   host.append(elt('p',when(range.start)+' – '+when(range.stop)+' MT · '+(comparing ? 'Hourly' : '15-minute samples')+
     ' · Inspect with the chart or arrow keys on the slider.','guide'));
-  interactiveChart(host,active,timestamps,metric,comparing);
-  if (comparing) host.append(elt('p','Solid lines: observations. Dashed lines: saved forecasts. Barefoot Forecast uses a distinct dash pattern. Shaded time is in the future.','guide'));
+  interactiveChart(host,active,timestamps,metric,comparing,key);
+  if (comparing) host.append(elt('p','Solid lines: observations. Dashed lines: saved forecasts. Barefoot Forecast uses a distinct dash pattern.'+
+    (live && byId('comparison-period').value==='upcoming'?' Shaded time is in the future.':''),'guide'));
 }
 
 const sensorReasons = {
@@ -2506,6 +2482,13 @@ function displayHealth(extra) {
   reportTable(avail,'Temperature availability and alerts',['Source','Type','Last observed / saved','Available','Status'],data);
 }
 const labSections=['overview','accuracy','experiments','methodology'];
+function loadExperiments() {
+  if (!currentStatus && !statusError) return;
+  performanceView.load(currentStatus?.published_at);
+  microView.load(currentStatus?.published_at);
+  refreshRankings();
+  resizeArchiveChart();
+}
 function chooseLab(section) {
   for (const name of labSections) {
     const selected=name===section;
@@ -2516,8 +2499,7 @@ function chooseLab(section) {
   }
   if (section==='accuracy' && currentStatus) verificationView.load(currentStatus.published_at);
   if (section==='experiments') {
-    refreshRankings();
-    resizeArchiveChart();
+    loadExperiments();
   }
 }
 function resizeArchiveChart() {
@@ -2560,7 +2542,7 @@ function renderLabOverview() {
   const most=Object.entries(report?.accuracy?.recorded || {}).flatMap(([field,leads])=>Object.entries(leads)
     .map(([lead,score])=>({field,lead,n:score.matched_hours || 0}))).sort((a,b)=>b.n-a.n)[0];
   byId('active-forecast-identity').textContent='Barefoot Forecast is the active '+(report?.adaptive_enabled?'adaptive':'original')+
-    ' method on Dashboard and Compare. '+(report?.version?'Version '+report.version+'. ':'')+(report?.last_issued_at?'Generated '+when(report.last_issued_at)+' MT. ':'No fresh issue available. ')+
+    ' method on Dashboard and Live & Regional. '+(report?.version?'Version '+report.version+'. ':'')+(report?.last_issued_at?'Generated '+when(report.last_issued_at)+' MT. ':'No fresh issue available. ')+
     'NWS is the official benchmark. Barefoot V2 remains a background candidate.';
   host.replaceChildren();
   const cards=elt('div',null,'trust-summary');
@@ -2590,6 +2572,8 @@ function updateClock() {
     regionalMap.render();
   }
   if (!byId('history').hidden) {
+    if (!byId('station-log').hidden && byId('history-mode').value==='comparison' &&
+        (nowSeconds()-currentStatus.published_at>outlookLifetime)!==!!byId('history-stale')) renderExplorer('history');
     if (!byId('insights').hidden) insightView.load(currentStatus.published_at);
     if (!byId('climate').hidden) climateView.load(currentStatus.published_at);
     if (!byId('mc-status').hidden) microView.load(currentStatus.published_at);
@@ -2603,8 +2587,11 @@ function updateViews() {
   if (typeof window === 'undefined' || areaView) return;
   if (!currentStatus) {
     byId('local-insights').hidden=true;
-    if (!byId('lab').hidden) verificationView.load(null);
-    if (!byId('history').hidden && !byId('climate').hidden) climateView.load(null);
+    if (!byId('lab').hidden) {
+      verificationView.load(null);
+      if (!byId('lab-experiments').hidden) loadExperiments();
+    }
+    if (!byId('history').hidden) climateView.refreshView();
     for (const id of ['history-body','comparison-body','collection-time'])
       byId(id).textContent = 'Archive unavailable. Retry the update.';
     return;
@@ -2616,50 +2603,42 @@ function updateViews() {
   }
   byId('local-insights').hidden=byId('now-link').getAttribute('aria-current')!=='page';
   if (!byId('lab').hidden) renderLabOverview();
-  if (!byId('history').hidden && !byId('mc-status').hidden) microView.load(currentStatus?.published_at);
+  if (!byId('history').hidden) climateView.refreshView();
   if (!byId('lab').hidden && !byId('lab-accuracy').hidden) verificationView.load(currentStatus.published_at);
   if (!byId('lab').hidden && !byId('lab-experiments').hidden) {
-    refreshRankings();
-    resizeArchiveChart();
+    loadExperiments();
   }
   if (!byId('updates').hidden) displayHealth(extra);
-  if (!byId('comparison').hidden) regionalMap.render();
-  else regionalMap.pause();
-  for (const key of ['comparison','history']) {
-    if (byId(key).hidden) continue;
-    if (key === 'history' && !byId('insights').hidden) {
-      insightView.load(currentStatus.published_at);
-      continue;
-    }
-    if (key === 'history' && !byId('mc-status').hidden) continue;
-    if (key === 'history' && !byId('climate').hidden) {
-      climateView.load(currentStatus.published_at);
-      continue;
-    }
-    renderExplorer(key);
-  }
+  if (!byId('comparison').hidden) {
+    regionalMap.render();
+    renderExplorer('comparison');
+  } else regionalMap.pause();
 }
 function setupViews() {
   for (const wrap of document.querySelectorAll('.table-scroll')) {
     scrollRegion(wrap,wrap.querySelector('table')?.getAttribute('aria-label') || 'Forecast data');
   }
+  for (const note of byId('matching-method').querySelectorAll('p:not([id])'))
+    byId('archive-method').append(note.cloneNode(true));
   insightView.setup();
+  performanceView.setup();
   climateView.setup();
   setupLabTabs();
   regionalMap.setup();
-  for (const id of ['comparison-period','comparison-reading-mode']) byId(id).onchange=()=>renderExplorer('comparison');
+  for (const id of ['comparison-period','comparison-reading-mode']) byId(id).onchange=()=>{if (currentStatus) renderExplorer('comparison');};
   for (const key of ['comparison','history']) {
     const select = byId(key+'-field');
-    for (const field of Object.keys(units).slice(0,key==='comparison'?5:8)) {
+    for (const field of key==='comparison'?comparisonFields:Object.keys(units).slice(0,8)) {
       const [name,unit] = units[field];
       const label=field==='pressure_hpa'?'Relative pressure · unverified':name;
       select.add(new Option(label+' · '+unit,field));
     }
     if (key==='history') byId(key+'-range').value='7';
-    for (const id of ['field','range','from','to']) {
+    for (const id of key==='history'?['field','range','from','to','mode']:['field','range']) {
       byId(key+'-'+id).addEventListener('change',()=>{
+        if (id==='mode') select.value=archiveFields[byId('history-mode').value] ?? select.value;
         if (id === 'from' || id === 'to') byId(key+'-range').value='custom';
-        if (id!=='field') delete inspected[key==='comparison'?'comparison-history':key];
+        if (id==='range' || id==='from' || id==='to') delete inspected[inspectionKey(key)];
         if (currentStatus) renderExplorer(key);
       });
     }
@@ -2687,7 +2666,9 @@ function setupViews() {
 }
 function revealDetails() {
   const hash=location.hash.slice(1);
-  const target=byId(hash.startsWith('insights/')?'insights':hash);
+  // Old journal permalinks still resolve after moving forecast findings to the Lab.
+  const finding=/^(?:insights|forecast-performance)\/(.+)$/.exec(hash)?.[1];
+  const target=byId(finding ? (Journal.forecastId(finding)?'forecast-performance':'insights') : hash);
   let open = 'now';
   for (const key of ['comparison','history','lab','updates']) {
     const panel = byId(key);
@@ -2698,24 +2679,25 @@ function revealDetails() {
   for (const link of byId('views').children)
     link.setAttribute('aria-current', link.id === open+'-link' ? 'page' : 'false');
   document.title = byId(open+'-link').textContent+' · Barefoot Weather';
-  if (open==='history' && target===byId('insights')) {
-    climateView.switchView('insights');
-    if (hash.startsWith('insights/')) insightView.open(hash.slice(9));
+  if (open==='history') {
+    for (const [panel,view] of [['insights','insights'],['microclimate','profile'],['events','events'],['climate',true],['station-log',false]]) {
+      if (byId(panel).contains(target)) climateView.switchView(view,false);
+    }
+    if (finding) insightView.open(finding);
   }
-  if (open==='history' && target===byId('microclimate')) climateView.switchView('profile');
-  if (open==='history' && target===byId('events')) climateView.switchView('events');
-  if (open==='history' && target===byId('climate')) climateView.switchView(true);
-  if (open==='history' && target && byId('station-log').contains(target)) climateView.switchView(false);
-  if (open==='lab') selectLabFor(target);
+  if (open==='lab') {
+    selectLabFor(target);
+    if (finding) performanceView.open(finding);
+  }
   if (open==='updates' && currentStatus) renderHealthCards(currentStatus);
   if (currentStatus || statusError) updateViews();
   if (open === 'now') scheduleLandscape();
-  const detail = target?.closest('details');
-  if (detail) detail.open = true;
+  for (let detail=target?.closest('details'); detail; detail=detail.parentElement?.closest('details'))
+    detail.open=true;
   if (!location.hash) return;
-  const primary = open==='now' || target===byId(open) || target===byId('science');
+  const primary = (open==='now' && (!target || target===document.body)) || hash==='live-regional' || target===byId(open) || target===byId('science');
   const heading = primary ? (open==='now' ? document.querySelector('.degrees') : byId(open).querySelector('h1')) : target;
-  heading.tabIndex = -1;
+  if (!heading.matches('a,button,input,select,summary')) heading.tabIndex = -1;
   heading.focus({preventScroll:true});
   if (primary) window.scrollTo(0,0);
   else heading.scrollIntoView();
@@ -2759,18 +2741,20 @@ for (const id of ['temp', 'limit', 'gust', 'dry', 'max-temp', 'daylight', 'pop-l
     } catch {}
     renderPlan();
   });
-if (!areaView) {
-  byId('day').addEventListener('change', (e) => {
-    selectedDay = e.target.value;
-    showDay();
-  });
-  byId('older').addEventListener('click', () => moveDay(-1));
-  byId('newer').addEventListener('click', () => moveDay(1));
-}
 if (typeof window !== 'undefined') {
   if (areaView) byId('status-label').href = '#credits';
   else {
     window.addEventListener('hashchange', revealDetails);
+    // A subsection button can hide the current hash target. Selecting that link
+    // again never fires hashchange, so route it after the link sets its filters.
+    document.addEventListener('click',event=>{
+      if (event.defaultPrevented || event.button!==0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link=event.target.closest('a[href^="#"]');
+      if (link && link.hash && link.hash===location.hash) {
+        event.preventDefault();
+        revealDetails();
+      }
+    });
     setupViews();
     revealDetails();
   }
