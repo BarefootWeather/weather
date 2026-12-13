@@ -189,3 +189,9 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           timeout: '180000'
+
+      - name: Verify live dashboard and weather snapshot
+        working-directory: source
+        env:
+          SITE_URL: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url || steps.deployment_final.outputs.page_url }}
+        run: python -m scripts.verify_pages
