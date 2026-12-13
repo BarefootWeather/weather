@@ -257,6 +257,13 @@ const regionalMap=(()=>{
     }
     render();
   }
+  function windArrow(row,cx,cy,radius) {
+    if (!row.arrow) return null;
+    // The first vertex is the tip, due north. Positive SVG rotation is clockwise
+    // in this north-up view, so a wind-from bearing needs no 180° reversal.
+    return {d:'M '+cx+' '+(cy-radius-13)+' l -6 10 h12 Z',
+      transform:'rotate('+(row.from%360)+' '+cx+' '+cy+')'};
+  }
   function drawStations(rows,at) {
     const active=document.activeElement;
     const focused=active?.id?.startsWith('marker-')?active.id:null;
@@ -284,8 +291,8 @@ const regionalMap=(()=>{
       group.append(svg('circle',{cx,cy,r:r+1,fill:'#fffaf1',stroke:'#213e43','stroke-width':1}),
         svg('circle',{cx,cy,r:r-1,fill,stroke:stale?'#fff':'none','stroke-width':3,'stroke-dasharray':'4 3'}),
         svg('text',{x:cx,y:cy+5,'text-anchor':'middle','font-size':14,'font-weight':700,fill:finite(v)||calm?'white':'#1b3537'},i+1));
-      if (row.arrow) group.append(svg('path',{d:'M '+cx+' '+(cy-r-13)+' l -6 10 h12 Z',fill:'#132f34',stroke:'#fff8e8',
-        transform:'rotate('+row.from+' '+cx+' '+cy+')'}));
+      const arrow=windArrow(row,cx,cy,r);
+      if (arrow) group.append(svg('path',{...arrow,fill:'#132f34',stroke:'#fff8e8'}));
       if (labelY) group.append(svg('text',{x:cx,y:labelY,class:'map-label','text-anchor':'middle'},
         stale?'Stale':number));
       group.onclick=()=>choose(i);
@@ -609,6 +616,6 @@ const regionalMap=(()=>{
     };
     document.addEventListener('visibilitychange',()=>{if (document.hidden) pause();});
   }
-  return {setup,render,pause,project,extent,prepare,readings,mapUrl,color,sites};
+  return {setup,render,pause,project,extent,prepare,readings,windArrow,mapUrl,color,sites};
 })();
 if (typeof module!=='undefined') module.exports=regionalMap;

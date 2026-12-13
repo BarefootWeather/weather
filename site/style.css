@@ -1118,6 +1118,12 @@ header .date a {
   .board table {
     table-layout: fixed;
   }
+  #rankings table {
+    table-layout: auto;
+  }
+  #rankings :is(th, td) {
+    overflow-wrap: normal;
+  }
   .board .chart-heading select {
     min-width: 0;
   }

@@ -11,6 +11,14 @@ const verificationStats = (() => {
   const error = (f,o,circular) => circular ? ((f-o+540)%360)-180 : f-o;
   const skill = (loss,ref) => Number.isFinite(loss) && ref>0 ? 1-loss/ref : null;
 
+  function compareRain(a,b) {
+    // Only use this order for eligible cohorts. Missing scores and wet
+    // errors sort last and must never be coerced to numeric zero.
+    const score=s=>Number.isFinite(s.score)?s.score:-1;
+    const wet=s=>Number.isFinite(s.wet)?s.wet:Number.MAX_VALUE;
+    return score(b)-score(a) || wet(a)-wet(b) || a.id.localeCompare(b.id);
+  }
+
   function profile(rows,id,field) {
     const circular = field==='wind_direction_deg';
     const errors = rows.map(r=>error(r.pairs[id][1],r.actual,circular));
@@ -105,7 +113,7 @@ const verificationStats = (() => {
     }
     return events;
   }
-  return {profile,cohort,skill,pairedInterval,episodes,error};
+  return {profile,cohort,skill,pairedInterval,episodes,error,compareRain};
 })();
 if (typeof module!=='undefined') module.exports=verificationStats;
 
@@ -237,7 +245,7 @@ const verificationView = (() => {
       for (const c of columns) {
         const score=c.stats[j].score, cell=tr.insertCell();
         cell.textContent=score==null ? (field==='rain_in' && c.rows.length?'Dry':'—') :
-          fmt(score,['pop','rain_in'].includes(field)?3:2);
+          field==='rain_in'?csiPercent(score):fmt(score,field==='pop'?3:2);
         if (score!=null) cell.style.backgroundColor=`rgba(176,82,43,${.04+.32*(field==='rain_in'?1-score:score/ceiling)})`;
       }
     }
@@ -253,13 +261,13 @@ const verificationView = (() => {
     const enough=rows.length>=168 && blocks>=12 && (!(rain||pop) || wet>=5);
     const overlap=stats.some(s=>['blend','local','adaptive'].includes(s.id));
     const rank=enough && !overlap && stats.length>1 && !pop;
-    const ordered=rank?[...stats].sort((a,b)=>rain?b.score-a.score:a.score-b.score):stats;
+    const ordered=rank?[...stats].sort(rain?verificationStats.compareRain:(a,b)=>a.score-b.score):stats;
     note(host,!enough?'Small sample. No ranking until 168 shared hours across 12 three-day blocks, plus five wet spells for precipitation.':
       rank?'Exploratory order by '+(rain?'CSI':'MAE')+'. A smaller miss alone does not establish skill.':
       overlap?'Source order only. Blended or local forecasts share inputs with other methods.':'Descriptive results only.');
     if (rain) {
-      reportTable(host,'Rain detection',['Source','CSI','Hits','Misses','False alarms','Wet MAE · in'],
-        ordered.map(s=>[labels[s.id],s.score==null?'No rain events to score':fmt(s.score,3),s.hits,s.misses,s.falseAlarms,fmt(s.wet,4)]));
+      reportTable(host,'Rain detection',['Source','CSI','Hits','Misses','False alarms','Wet-hour avg. miss (in)'],
+        ordered.map(s=>[labels[s.id],s.score==null?'No rain events':csiPercent(s.score),s.hits,s.misses,s.falseAlarms,fmt(s.wet,4)]));
       return;
     }
     if (pop) {
@@ -349,7 +357,10 @@ const verificationView = (() => {
         return [week+' ('+rows.length+')',skillTrend?skill(loss,profile(rows,ref,field).score):loss];
       });
       const max=Math.max(.001,...values.map(x=>Math.abs(x[1])));
-      for (const [week,v] of values) bar(trend,week,v,max,skillTrend?pct(v):fmt(v,3));
+      for (const [week,v] of values) {
+        const label=skillTrend?pct(v):field==='rain_in'?(v==null?'Dry':csiPercent(v)):fmt(v,3);
+        bar(trend,week,v,max,label);
+      }
       if (weeks.size===1) note(trend,'Only one week represented. No trend yet.');
       if (skillTrend) note(trend,'Green indicates a smaller miss than the reference. Rust indicates a larger miss.');
       const plotHost=elt('div');

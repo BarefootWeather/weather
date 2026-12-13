@@ -607,19 +607,27 @@ function showComparison(data) {
   updateSources();
   drawChart();
 }
+function csiPercent(score) {
+  if (!Number.isFinite(score)) return '—';
+  const percent = Math.round(score * 100);
+  // Preserve the distinction between a small nonzero score and no hits.
+  if (percent === 0 && score > 0) return '<1%';
+  if (percent === 100 && score < 1) return '>99%';
+  return percent + '%';
+}
 function comparisonHeadings(rain) {
-  byId('score-name').textContent = rain ? 'RAIN CSI' : 'AVG. MISS';
+  byId('score-name').textContent = rain ? 'CSI' : 'AVG. MISS';
   byId('rank-intro').textContent = rain ?
     'Higher rain scores mean better agreement with the gauge on shared hours.' :
     'A smaller average miss means a closer match on shared station hours.';
   byId('rank-description').textContent = rain
-    ? 'We count 0.01 in or more as rain. Higher CSI is better. A perfect score is 1.'
+    ? 'We count 0.01 in or more as rain. Higher CSI is better. A perfect score is 1 (100%).'
     : 'We check each forecast against the same station hours. A smaller average miss is better.';
   byId('detail-description').textContent = rain
     ? 'Ties go to the smaller average miss on observed wet hours. Counts show hits, misses and false alarms, in that order.'
     : 'High / low shows the direction of the errors. RMSE gives more weight to larger misses.';
   byId('detail-one').textContent = rain ? 'HITS / MISSES / FALSE ALARMS' : 'HIGH / LOW';
-  byId('detail-two').textContent = rain ? 'WET-HOUR MAE (in)' : 'RMSE';
+  byId('detail-two').textContent = rain ? 'WET-HOUR AVG. MISS (in)' : 'RMSE';
 }
 function renderLeaderboard() {
   const data = currentData;
@@ -640,7 +648,13 @@ function renderLeaderboard() {
   const names = [...(available || []), ...results.map(row => row.provider)];
   const unique = [...new Set(names)];
   const showRanks = data.town_only && data.matched_hours >= 168 && data.sample_days >= 14 && (!rain || data.wet_blocks >= 5);
-  if (!showRanks) results.sort((a,b)=>available ? available.indexOf(a.provider)-available.indexOf(b.provider) : a.provider.localeCompare(b.provider));
+  // Keep the configured source order for small samples. With no wet hours
+  // the archive has no rank or wet error to order by, even for false alarms.
+  if (rain && data.wet_hours===0) {
+    results.sort((a,b)=>a.provider.localeCompare(b.provider));
+  } else if (!showRanks) {
+    results.sort((a,b)=>available ? available.indexOf(a.provider)-available.indexOf(b.provider) : a.provider.localeCompare(b.provider));
+  }
   const ordered = [...results.map(row => row.provider), ...unique.filter(name => !results.some(row => row.provider === name))];
   if (!ordered.length) {
     const row = elt('tr');
@@ -655,28 +669,33 @@ function renderLeaderboard() {
     const rank = showRanks ? result.rank : null;
     const hours = result.sample_count || (data.unsupported_providers?.includes(provider) ? 'No rainfall amounts' :
       sourceHealth(provider).last_error ? 'Update failed' : result.available_hours ? `${result.available_hours} matched · not ranked` : 'Waiting for matches');
-    const noEvents = result.hits === 0 && result.misses === 0 && result.false_alarms === 0;
-    const score = rain ? (noEvents ? 'No rain events to score' : value(result.csi, 3)) : value(result.mae, 2);
+    const counts = [result.hits, result.misses, result.false_alarms];
+    const hasCounts = rain && result.sample_count > 0 && counts.every(Number.isFinite);
+    const noEvents = hasCounts && counts.every(count => count === 0);
+    const score = !rain ? value(result.mae, 2) : !hasCounts ? '—' :
+      noEvents ? 'No rain events' : csiPercent(result.csi);
     const values = [rank || '—', result.provider, score, hours];
     values.forEach((entry, i) => {
       const cell = elt('td', entry);
-      if (rain && i === 2 && result.hits != null) {
-        const counts = [
+      if (i === 2 && hasCounts) {
+        const labels = [
           result.hits + (result.hits === 1 ? ' hit' : ' hits'),
           result.misses + (result.misses === 1 ? ' miss' : ' misses'),
           result.false_alarms + (result.false_alarms === 1 ? ' false alarm' : ' false alarms'),
         ];
-        cell.append(elt('small', counts.join(' · '), 'rain-events'));
+        cell.append(elt('small', labels.join(' · '), 'rain-events'));
       }
       if (i === 0) cell.className = rank ? 'rank' : 'neutral';
       row.append(cell);
     });
     body.append(row);
     const extra = elt('tr');
-    const details = rain ? [result.provider,
-      result.hits == null ? '—' : [result.hits, result.misses, result.false_alarms].join(' / '),
-      value(result.wet_mae, 4)] : [result.provider, result.bias == null ? '—' : (result.bias >= 0 ? '+' : '') + value(result.bias, 2),
-      result.rmse == null ? '—' : value(result.rmse, 2)];
+    const wetError = hasCounts && result.hits + result.misses > 0 && Number.isFinite(result.wet_mae)
+      ? value(result.wet_mae, 4) : '—';
+    const details = rain
+      ? [result.provider, hasCounts ? counts.join(' / ') : '—', wetError]
+      : [result.provider, result.bias == null ? '—' : (result.bias >= 0 ? '+' : '') + value(result.bias, 2),
+        result.rmse == null ? '—' : value(result.rmse, 2)];
     details.forEach(entry => extra.append(elt('td', entry)));
     detail.append(extra);
   });
